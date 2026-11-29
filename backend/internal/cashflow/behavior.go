@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+//добавить удобный интерфейс, также нужно в cashflow получать значения из curve
+
 func getBehaviorCPR(modelCode string) float64 {
 	switch strings.ToUpper(strings.TrimSpace(modelCode)) {
 	case "PREPAYMENT_CONSUMER":

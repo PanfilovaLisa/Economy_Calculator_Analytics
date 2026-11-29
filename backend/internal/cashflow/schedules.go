@@ -8,6 +8,7 @@ import (
 type scheduleItem struct {
 	Date  time.Time
 	Value float64
+	IsClose bool
 }
 
 func (si scheduleItem) IsZero() bool {
@@ -52,24 +53,24 @@ func buildSchedules(deal Deal, ctx flowContext) (schedules, bool, error) {
 
 	if principal == nil {
 		if deal.Discriminator == DiscSIMPLE {
-			principal = []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}} //enddate
+			principal = []scheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}
 			pPeriod = "ENDDATE"
 		} else {
 			if interest != nil {
 				principal = interest
 				pPeriod = iPeriod
 			} else {
-				principal = []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}}
+				principal = []scheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}
 				pPeriod = "ENDDATE"
 			}
 		}
 	}
 	if interest == nil {
 		if principal != nil {
-			interest = principalToInterest(principal)
+			interest = principal
 			iPeriod = pPeriod
 		} else {
-			interest = []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}}
+			interest = []scheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, false}}
 			iPeriod = "ENDDATE"
 		}
 	}
@@ -174,26 +175,28 @@ func buildPrincipal(deal Deal, ctx flowContext) ([]scheduleItem, string, error) 
 				return nil, "", fmt.Errorf("principal_payment: %w", err)
 			}
 			if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-				dates = append(dates, scheduleItem{Date: deal.MaturityDate, Value: 0})
+				dates[len(dates)-1].Date = deal.MaturityDate
 			}
+			dates[len(dates)-1].IsClose = true
 			return dates, "", nil
 		}
-		return []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}}, "ENDDATE", nil
+		return []scheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}, "ENDDATE", nil
 	}
 
 	anchorDay, hasAnchor := getAnchor(deal.RegularPayDayNum, deal.RegularPayStart)
 	//RegularPayStart если этого нет, то просто считаю, что правило не задано
 	if deal.RegularPayPeriod != "" && hasAnchor && deal.RegularPayStart != nil {
 		if deal.RegularPayPeriod == "ENDDATE" {
-			return []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}}, "ENDDATE", nil
+			return []scheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.RegularPayStart, deal.MaturityDate, ctx.StartDate, deal.RegularPayPeriod, anchorDay)
 		if err != nil {
 			return nil, "", fmt.Errorf("principal_payment: %w", err)
 		}
 		if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-			dates = append(dates, scheduleItem{Date: deal.MaturityDate, Value: 0})
+			dates[len(dates)-1].Date = deal.MaturityDate
 		}
+		dates[len(dates)-1].IsClose = true
 		return dates, deal.RegularPayPeriod, nil
 	}
 	return nil, "", nil // ничего не задано
@@ -214,7 +217,7 @@ func buildInterest(deal Deal, ctx flowContext) ([]scheduleItem, string, error) {
 				return nil, "", fmt.Errorf("interest_payment: %w", err)
 			}
 			if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-				dates = append(dates, scheduleItem{Date: deal.MaturityDate, Value: 0})
+				dates[len(dates)-1].Date = deal.MaturityDate
 			}
 			return dates, "", nil
 		}
@@ -224,14 +227,14 @@ func buildInterest(deal Deal, ctx flowContext) ([]scheduleItem, string, error) {
 	//InterestPayStart если этого нет, то просто считаю, что правило не задано
 	if deal.InterestPayPeriod != "" && hasAnchor && deal.InterestPayStart != nil {
 		if deal.InterestPayPeriod == "ENDDATE" {
-			return []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}}, "ENDDATE", nil
+			return []scheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, false}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.InterestPayStart, deal.MaturityDate, ctx.StartDate, deal.InterestPayPeriod, anchorDay)
 		if err != nil {
 			return nil, "", fmt.Errorf("interest_payment: %w", err)
 		}
 		if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-			dates = append(dates, scheduleItem{Date: deal.MaturityDate, Value: 0})
+			dates[len(dates)-1].Date = deal.MaturityDate
 		}
 		return dates, deal.InterestPayPeriod, nil
 	}
@@ -291,7 +294,7 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]schedul
 			return nil, "", fmt.Errorf("float_repricing: %w", err)
 		}
 
-		//дальше ищем в cbkey ставки которые актуальны на дату и заполняем value
+		//ищем в cbkey ставки которые актуальны на дату и заполняем value
 		for i := range dates {
 			if i == 0 && dates[i].Value == -1 { continue }
 			idx, ok := ctx.Indices.rateAt(dates[i].Date)
@@ -310,7 +313,7 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]schedul
 	if deal.RepricingRulePeriod != "" && hasAnchor && deal.RepricingRuleStart != nil {
 		var dates []scheduleItem
 		if deal.RepricingRulePeriod == "ENDDATE" {
-			dates = []scheduleItem{{start, -1}, {deal.MaturityDate, 0}}
+			dates = []scheduleItem{{start, -1, false}, {deal.MaturityDate, 0, false}}
 		} else {
 			dates, err = buildSchedule(*deal.RepricingRuleStart, deal.MaturityDate, start, deal.RepricingRulePeriod, anchorDay)
 			if err != nil {
@@ -333,7 +336,7 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]schedul
 		return dates, deal.RepricingRulePeriod, nil
 	}
 
-	dates := []scheduleItem{{start, 0}} //ничего не задано, поэтому делаем чтобы репрайсинг менялся только в дату начала
+	dates := []scheduleItem{{start, 0, false}} //ничего не задано, поэтому делаем чтобы репрайсинг менялся только в дату начала
 
 	idx, ok := ctx.Indices.rateAt(dates[0].Date)
 	if !ok {
@@ -351,14 +354,14 @@ func buildSubInterest(deal Deal, ctx flowContext) ([]scheduleItem, string, error
 	//SubPaymentRuleStartDttm если этого нет, то просто считаю, что правило не задано
 	if deal.SubPaymentRulePeriodCd != "" && hasAnchor && deal.SubPaymentRuleStartDttm != nil {
 		if deal.SubPaymentRulePeriodCd == "ENDDATE" {
-			return []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}}, "ENDDATE", nil
+			return []scheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, false}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.SubPaymentRuleStartDttm, deal.MaturityDate, ctx.StartDate, deal.SubPaymentRulePeriodCd, anchorDay)
 		if err != nil {
 			return nil, "", fmt.Errorf("sub_interest_payment: %w", err)
 		}
 		if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-			dates = append(dates, scheduleItem{Date: deal.MaturityDate, Value: 0})
+			dates[len(dates)-1].Date = deal.MaturityDate
 		}
 		return dates, deal.SubPaymentRulePeriodCd, nil
 	}
@@ -373,7 +376,7 @@ func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]sche
 		var dates []scheduleItem
 		var err error
 		if deal.SubRepricingRulePeriodCd == "ENDDATE" {
-			dates = []scheduleItem{{start, -1}, {deal.MaturityDate, 0}}
+			dates = []scheduleItem{{start, -1, false}, {deal.MaturityDate, 0, false}}
 		} else {
 			dates, err = buildSchedule(*deal.SubRepricingRuleStartDttm, deal.MaturityDate, start, deal.SubRepricingRulePeriodCd, anchorDay)
 			if err != nil {
@@ -400,7 +403,7 @@ func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]sche
 		return dates, deal.SubRepricingRulePeriodCd, nil
 	}
 
-	dates := []scheduleItem{{start, 0}} //ничего не задано, поэтому делаем чтобы репрайсинг менялся только в дату начала
+	dates := []scheduleItem{{start, 0, false}} //ничего не задано, поэтому делаем чтобы репрайсинг менялся только в дату начала
 
 	coefIdx := 1.0
 	if deal.SubCoeffIndex != nil {

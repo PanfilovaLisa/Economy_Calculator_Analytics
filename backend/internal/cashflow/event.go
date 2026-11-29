@@ -18,6 +18,7 @@ type event struct {
 	Date  time.Time
 	Type  EventType
 	Value float64
+	IsClose bool
 }
 
 type eventIter struct {
@@ -92,7 +93,7 @@ func (it *eventIter) Next() (event, bool) {
 
 
 	if it.i < len(it.principal) {
-		cand := event{Date: it.principal[it.i].Date, Type: EvPrincipal, Value: it.principal[it.i].Value}
+		cand := event{Date: it.principal[it.i].Date, Type: EvPrincipal, Value: it.principal[it.i].Value, IsClose: it.principal[it.i].IsClose}
 		if typeRes == -1 || better(cand, res) {
 			res, typeRes = cand, int(EvPrincipal)
 		}

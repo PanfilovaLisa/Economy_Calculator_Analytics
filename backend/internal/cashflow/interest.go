@@ -13,7 +13,7 @@ func roundMoney(x float64) float64 {
 }
 
 func roundRate(x float64) float64 {
-    return math.Round(x*10000) / 10000
+    return math.Round(x*1000000000) / 1000000000
 }
 
 //полная ставка до cap/floor: маржа + индекс (только для FLOAT с индексом)
@@ -72,7 +72,7 @@ func periodsPerYear(period string) (float64, error) {
 // Используется для recast PMT на дате репрайсинга: сколько платежей тела осталось
 func countPrincipalAfter(principal []scheduleItem, t time.Time) int {
     cnt := 0
-    for idx := 1; idx < len(principal); idx++ {   // 0-й — accrualStart, пропускаем
+    for idx := 1; idx < len(principal); idx++ {   // 0-й - accrualStart, пропускаем
         if !principal[idx].Date.Before(t) {
             cnt++
         }

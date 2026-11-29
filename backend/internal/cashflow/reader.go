@@ -183,10 +183,13 @@ func parseTime(s string) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
-	t, err := time.Parse("02.01.2006", s)
-	if err != nil {
-		log.Printf("ВНИМАНИЕ: ошибка парсинга даты '%s': %v", s, err)
-		return time.Time{}
+	var t time.Time
+	var err error
+	if t, err = time.Parse("2006-1-2", s); err != nil {
+		if t, err = time.Parse("2.1.2006", s); err != nil {
+			log.Printf("ВНИМАНИЕ: ошибка парсинга даты '%s': %v", s, err)
+			return time.Time{}
+		}
 	}
 	return t
 }
@@ -198,8 +201,8 @@ func parseTimePtr(s string) *time.Time {
 	}
 	var t time.Time
 	var err error
-	if t, err = time.Parse("2006-01-02", s); err != nil {
-		if t, err = time.Parse("02.01.2006", s); err != nil {
+	if t, err = time.Parse("2006-1-2", s); err != nil {
+		if t, err = time.Parse("2.1.2006", s); err != nil {
 			log.Printf("ВНИМАНИЕ: ошибка парсинга даты '%s': %v", s, err)
 			return nil
 		}

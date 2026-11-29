@@ -9,11 +9,13 @@ import (
 type flowContext struct {
 	StartDate             time.Time
 	Remaining             float64
+	InitialRate           float64
 	DayConvention         string
 	IsDeposit             bool
 	RateAt                func(time.Time) float64
 	schedules             schedules
 	hasSub                bool //true - если есть sub
+	SubInitialRate        float64
 	Indices               *indexSeries
 	SubIndices            *indexSeries
 } 
@@ -89,8 +91,35 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 		return flowContext{}, err
 	}
 
+	//начальная ставка
+	initialRate := fullRate(deal.InterestRate, deal.BaseIndicatorRate, deal.RateType)
+	initialRate = clampRate(initialRate, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+	switch deal.RateType {
+	case RateFloat:
+		if len(sched.Repricing) > 0 && sched.Repricing[0].Value != -1 {
+			initialRate = sched.Repricing[0].Value
+		}
+	case RateFixed:
+		if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1{
+			initialRate = sched.FixedSteps[0].Value
+		}
+	}
+
+	//начальная ставка для sub
+	var subInitialRate float64 = 0
+	if ctx.hasSub {
+		subInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
+		if deal.SubRateTypeCd == RateFloat{
+			if len(sched.SubRepricing) > 0 && sched.SubRepricing[0].Value != -1 {
+				subInitialRate = sched.SubRepricing[0].Value
+			}
+		}
+	}
+
 	ctx.schedules = sched
 	ctx.hasSub = hasSub
+	ctx.InitialRate = roundRate(initialRate)
+	ctx.SubInitialRate = roundRate(subInitialRate)
 
 	return ctx, nil
 }

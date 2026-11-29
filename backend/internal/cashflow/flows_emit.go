@@ -46,7 +46,7 @@ func GetTimeBucket(days int) string {
 }
 
 func emitPrincipal(
-	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
@@ -66,34 +66,34 @@ func emitPrincipal(
 		InterestAmount: 0,
 		RemainingBalance:  ctx.Signed(balanceAfter),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: curRate,
+		CurrentRate: curRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
 func emitPrepayment(
-	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
-	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter)
+	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter, curRate, subCurRate)
 	cf.PaymentType = TypePrepayment
 	return cf
 }
 
 func emitClose(
-	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
-	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter)
+	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter, curRate, subCurRate)
 	cf.PaymentType = TypeClosePayment
 	return cf
 }
 
 func emitInterest(
-	deal Deal, ctx flowContext, from, to time.Time, interest, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, interest, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
@@ -113,19 +113,19 @@ func emitInterest(
 		InterestAmount:  ctx.Signed(interest),
 		RemainingBalance:  ctx.Signed(balanceAfter),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: curRate,
+		CurrentRate: curRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
 // строка repricing
 func emitRepricing(
-	deal Deal, ctx flowContext, from, to time.Time, balance, prevRate, curRate float64,
+	deal Deal, ctx flowContext, from, to time.Time, balance, prevRate, curRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
@@ -150,14 +150,14 @@ func emitRepricing(
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
 // строка sub процентов
 func emitSubInterest(
-	deal Deal, ctx flowContext, from, to time.Time, subInterestAmount, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, subInterestAmount, balanceAfter, сurRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
@@ -177,19 +177,19 @@ func emitSubInterest(
 		InterestAmount:  0,
 		RemainingBalance:  ctx.Signed(balanceAfter),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: сurRate,
+		CurrentRate: сurRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: ctx.Signed(subInterestAmount),
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
 // строка sub repricing
 func emitSubRepricing(
-	deal Deal, ctx flowContext, from, to time.Time, balance, subPrevRate, subCurRate float64,
+	deal Deal, ctx flowContext, from, to time.Time, balance, сurRate, subPrevRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
@@ -209,8 +209,8 @@ func emitSubRepricing(
 		InterestAmount: 0,
 		RemainingBalance:  ctx.Signed(balance),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: сurRate,
+		CurrentRate: сurRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,

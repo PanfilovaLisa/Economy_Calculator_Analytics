@@ -17,7 +17,6 @@ func principalToInterest(principal []scheduleItem) []scheduleItem {
 	var interest []scheduleItem
 	prev := time.Time{}
 	for _, item := range principal {
-		//повторяющиеся у тела могут быть только в maturity, у процентов не должно быть повторяющихся дат
 		if prev != item.Date {
 			interest = append(interest, scheduleItem{Date: item.Date, Value: 0})
 			prev = item.Date
