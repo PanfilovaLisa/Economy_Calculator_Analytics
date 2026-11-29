@@ -7,11 +7,11 @@ import (
 type EventType uint8
 
 const (
-	EvPrincipal EventType = iota
-	SubEvInterest
+	EvRepricing EventType = iota
 	SubEvRepricing
+	EvPrincipal
+	SubEvInterest
 	EvInterest
-	EvRepricing
 )
 
 type event struct {
@@ -44,11 +44,11 @@ func newEventIter(s schedules, rType string) *eventIter {
 		subRepricing: s.SubRepricing,
 		interest:  s.Interest,
 		repricing: repricing,
+		k:         0, //repricing
+		n:         0, //sub repricing
 		i:         0, //principal
 		m:         0, //sub interest
-		n:         0, //sub repricing
 		j:         0, //interest
-		k:         0, //repricing
 	}
 }
 
@@ -64,23 +64,11 @@ func (it *eventIter) Next() (event, bool) {
 	var res event
 	typeRes := -1 //0 = principal, 1 = SubEvInterest, 2 = SubEvRepricing, 3 = interest, 4 = repricing
 
-	//если в одну дату происходит несколько событий, то сначала repricing -> interest -> SubRepricing -> SubInterest -> principal
-	if it.k < len(it.repricing) {
-		res = event{Date: it.repricing[it.k].Date, Type: EvRepricing, Value: it.repricing[it.k].Value}
-		typeRes = int(EvRepricing)
-	}
-
+	//если в одну дату происходит несколько событий, то сначала interest -> SubInterest -> principal -> repricing -> SubRepricing
 	if it.j < len(it.interest) {
 		cand := event{Date: it.interest[it.j].Date, Type: EvInterest, Value: it.interest[it.j].Value}
 		if typeRes == -1 || better(cand, res) {
 			res, typeRes = cand, int(EvInterest)
-		}
-	}
-
-	if it.n < len(it.subRepricing) {
-		cand := event{Date: it.subRepricing[it.n].Date, Type: SubEvRepricing, Value: it.subRepricing[it.n].Value}
-		if typeRes == -1 || better(cand, res) {
-			res, typeRes = cand, int(SubEvRepricing)
 		}
 	}
 
@@ -99,17 +87,31 @@ func (it *eventIter) Next() (event, bool) {
 		}
 	}
 
+	if it.k < len(it.repricing) {
+		cand := event{Date: it.repricing[it.k].Date, Type: EvRepricing, Value: it.repricing[it.k].Value}
+		if typeRes == -1 || better(cand, res) {
+			res, typeRes = cand, int(EvRepricing)
+		}
+	}
+
+	if it.n < len(it.subRepricing) {
+		cand := event{Date: it.subRepricing[it.n].Date, Type: SubEvRepricing, Value: it.subRepricing[it.n].Value}
+		if typeRes == -1 || better(cand, res) {
+			res, typeRes = cand, int(SubEvRepricing)
+		}
+	}
+
 	switch typeRes {
 	case 0:
-		it.i++
-	case 1:
-		it.m++
-	case 2:
-		it.n++
-	case 3:
-		it.j++
-	case 4:
 		it.k++
+	case 1:
+		it.n++
+	case 2:
+		it.i++
+	case 3:
+		it.m++
+	case 4:
+		it.j++
 	}
 
 	return res, true
