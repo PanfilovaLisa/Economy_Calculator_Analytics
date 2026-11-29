@@ -35,6 +35,7 @@ func NewCashFlowHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 
 	h := &CashFlowHandler{
 		svc:       deps.CashFlowService,
+		valEngine: deps.ValuationEngine,
 		conf:      deps.Config,
 		log:       logger,
 		maxUpload: 32 << 20, // 32 MB
@@ -44,6 +45,7 @@ func NewCashFlowHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 	}
 
 	router.HandleFunc("POST /calculate", h.Calculate())
+	router.HandleFunc("POST /cashflow/csv", h.ExportCashFlowCSV())
 }
 
 type calcResponse struct {
