@@ -11,6 +11,7 @@ type flowContext struct {
 	Remaining             float64
 	InitialRate           float64
 	DayConvention         string
+	AccruedInterest       float64
 	IsDeposit             bool
 	RateAt                func(time.Time) float64
 	schedules             schedules
@@ -85,6 +86,12 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 		Indices:               rateSeries,
 		SubIndices:            subRateSeries,
 	}
+	
+	accruedInterest := 0.0
+	if deal.AccruedInterest != nil && ctx.Signed(*deal.AccruedInterest) > 0 {
+		accruedInterest = ctx.Signed(*deal.AccruedInterest)
+	}
+	ctx.AccruedInterest = accruedInterest
 
 	sched, hasSub, err := buildSchedules(deal, ctx)
 	if err != nil {

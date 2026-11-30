@@ -21,6 +21,8 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	}
 	pmt = roundMoney(pmt)
 
+	hasAccruedInterest := false 
+
 	prevRate := 0.0
 	currentRate := ctx.InitialRate
 	fromRepricing := time.Time{}
@@ -45,14 +47,14 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				fromRepricing = ev.Date
 				break 
 			}
-			if !fromInterest.IsZero() {
+			if !fromInterest.IsZero() && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				//копим проценты для процентов со старой ставкой
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
 				accruedInterestForInterest += remaining * rate * yearFrac
 				fromInterest = ev.Date
 			}
-			if !fromPrincipal.IsZero() {
+			if !fromPrincipal.IsZero() && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				//копим проценты для тела со старой ставкой
 				yearFrac := YearFraction(fromPrincipal, ev.Date, ctx.DayConvention)
 				rate := currentRate
@@ -79,13 +81,17 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			fromRepricing = ev.Date
 
 		case EvInterest:
-			// Проценты за интервал от prev до ev.Date с подынтервалами ставок
-			// проценты зависят от смены тела и репрайсинга
 			if fromInterest.IsZero() && it.j == 1 {
 				fromInterest = ev.Date
 				accruedInterestForInterest = 0
+				if ctx.AccruedInterest != 0 {
+					accruedInterestForInterest = ctx.AccruedInterest
+					hasAccruedInterest = true
+					fromInterest = deal.ReportDate
+				}
 				break
 			}
+			if hasAccruedInterest { hasAccruedInterest = false }
 
 			yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 			rate := currentRate
@@ -137,8 +143,14 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			if fromPrincipal.IsZero() && it.i == 1 {
 				fromPrincipal = ev.Date
 				accruedInterestOnPrincipal = 0
+				if ctx.AccruedInterest != 0 {
+					accruedInterestOnPrincipal = ctx.AccruedInterest
+					hasAccruedInterest = true
+					fromPrincipal = deal.ReportDate
+				}
 				break
 			}
+			if hasAccruedInterest { hasAccruedInterest = false }
 			if ev.IsClose {
 				principal := remaining
 				remaining = 0
@@ -158,7 +170,7 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				principal = remaining
 			}
 
-			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) {
+			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
 				accruedInterestForInterest += remaining * rate * yearFrac

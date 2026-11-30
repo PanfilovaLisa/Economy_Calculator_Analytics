@@ -14,6 +14,8 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	remaining := ctx.Remaining
 	fixedPrincipal := roundMoney(remaining / float64(n))
 
+	hasAccruedInterest := false 
+
 	prevRate := 0.0
 	currentRate := ctx.InitialRate
 	fromRepricing := time.Time{}
@@ -37,7 +39,7 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				fromRepricing = ev.Date
 				break 
 			}
-			if !fromInterest.IsZero() {
+			if !fromInterest.IsZero() && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				//копим проценты для процентов со старой ставкой
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
@@ -58,8 +60,14 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			if fromInterest.IsZero() && it.j == 1 {
 				fromInterest = ev.Date
 				accruedInterestForInterest = 0
+				if ctx.AccruedInterest != 0 {
+					accruedInterestForInterest = ctx.AccruedInterest
+					hasAccruedInterest = true
+					fromInterest = deal.ReportDate
+				}
 				break
 			}
+			if hasAccruedInterest { hasAccruedInterest = false }
 
 			yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 			rate := currentRate
@@ -121,7 +129,7 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			principal := fixedPrincipal
 			if remaining - principal < 0 { principal = remaining }
 
-			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) {
+			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
 				accruedInterestForInterest += remaining * rate * yearFrac

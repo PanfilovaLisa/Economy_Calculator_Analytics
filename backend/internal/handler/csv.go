@@ -93,11 +93,13 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 		)
 
 		response.Json(w, map[string]any{
-			"status":      "success",
-			"saved_to":    csvWriter.Path(),
-			"deals":       stats.Loaded,
-			"rows":        rowsCount,
-			"deal_errors": len(stats.DealErrors),
+			"status":           "success",
+			"saved_to":         csvWriter.Path(),
+			"deals":            stats.Loaded,
+			"rows":             rowsCount,
+			"deal_errors":      len(stats.DealErrors),
+			"row_errors":       stats.RowErrors,
+			"first_row_error":  stats.FirstRowError,
 		}, http.StatusOK)
 	}
 }
