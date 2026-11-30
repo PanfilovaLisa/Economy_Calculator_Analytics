@@ -17,6 +17,7 @@ type FlowHandler func(deal Deal, flows []CashFlow) error
 type CashFlowService struct {
 	Config  *configs.Config
 	Indices map[string]indexSeries
+	Behavior BehaviorModel
 	Workers int
 }
 
@@ -28,12 +29,13 @@ func NewCashFlowService(conf *configs.Config) *CashFlowService {
 	return &CashFlowService{
 		Config:  conf,
 		Indices: loadIndices("./data"),
+		Behavior: NewDefaultConstantBehaviorModel(),
 		Workers: workers,
 	}
 }
 
-func (s *CashFlowService) GenerateCashFlows(deal Deal) ([]CashFlow, error) {
-	ctx, err := prepareContext(deal, s.Indices)
+func (s *CashFlowService) GenerateCashFlows(deal Deal, curve ScenarioCurve) ([]CashFlow, error) {
+	ctx, err := prepareContext(deal, s.Indices, s.Behavior, curve)
 	if err != nil {
 		return nil, &DealError{DealID: deal.DealID, Err: err}
 	}
@@ -66,7 +68,7 @@ type Result struct {
 	TotalPV   float64
 }
 
-func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, onFlows FlowHandler) (Stats, error) {
+func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, curve ScenarioCurve, onFlows FlowHandler) (Stats, error) {
 	var (
 		mu    sync.Mutex
 		stats Stats
@@ -96,7 +98,7 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 				stats.Loaded++
 				mu.Unlock()
 
-				flows, err := s.GenerateCashFlows(d)
+				flows, err := s.GenerateCashFlows(d, curve)
 				if err != nil {
 					var de *DealError
 					if errors.As(err, &de) {

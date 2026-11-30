@@ -19,6 +19,8 @@ type flowContext struct {
 	SubInitialRate        float64
 	Indices               *indexSeries
 	SubIndices            *indexSeries
+	Behavior              BehaviorModel
+	Curve                 ScenarioCurve
 } 
 
 func (ctx flowContext) Signed(x float64) float64 {
@@ -28,7 +30,7 @@ func (ctx flowContext) Signed(x float64) float64 {
 	return x
 }
 
-func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, error) {
+func prepareContext(deal Deal, indices map[string]indexSeries, behaviorModel BehaviorModel, curve ScenarioCurve) (flowContext, error) {
 	if deal.CurrentPrincipalAmt == 0 {
 		return flowContext{}, fmt.Errorf("zero current principal")
 	}
@@ -61,6 +63,7 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 	}
 	conv := normalizeDayConvention(deal.DayConvention)
 
+	//инициализация индекса для сделки
 	var rateSeries *indexSeries
 	var subRateSeries *indexSeries
 	if deal.RateType == RateFloat && deal.BaseIndicator != "" {
@@ -85,6 +88,8 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 		IsDeposit:             isDeposit,
 		Indices:               rateSeries,
 		SubIndices:            subRateSeries,
+		Behavior:              behaviorModel,
+		Curve:                 curve,
 	}
 	
 	accruedInterest := 0.0
@@ -97,6 +102,9 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 	if err != nil {
 		return flowContext{}, err
 	}
+
+	ctx.schedules = sched
+	ctx.hasSub = hasSub
 
 	//начальная ставка
 	initialRate := fullRate(deal.InterestRate, deal.BaseIndicatorRate, deal.RateType)
@@ -115,7 +123,9 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 	//начальная ставка для sub
 	var subInitialRate float64 = 0
 	if ctx.hasSub {
-		subInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
+		if deal.SubInterestRate != nil {
+			subInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
+		}
 		if deal.SubRateTypeCd == RateFloat{
 			if len(sched.SubRepricing) > 0 && sched.SubRepricing[0].Value != -1 {
 				subInitialRate = sched.SubRepricing[0].Value
@@ -123,8 +133,6 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 		}
 	}
 
-	ctx.schedules = sched
-	ctx.hasSub = hasSub
 	ctx.InitialRate = roundRate(initialRate)
 	ctx.SubInitialRate = roundRate(subInitialRate)
 

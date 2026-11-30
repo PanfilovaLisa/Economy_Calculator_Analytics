@@ -186,8 +186,16 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			remaining = roundMoney(remaining - principal)
 
 			cfs = append(cfs, emitPrincipal(deal, ctx, sched.Principal[it.i - 2].Date, ev.Date, principal, remaining, currentRate, subCurrentRate))
-			//
-			if prep := calcPrepayment(remaining, deal.BehaviorModelCd, fromPrincipal, ev.Date, ctx.DayConvention); prep > 0 {
+			
+			if prep := calcPrepayment(ctx.Behavior, PrepaymentInput{
+				Deal:             deal,
+				CurrentRate:      currentRate,
+				RemainingBalance: remaining,
+				FromDate:         fromPrincipal,
+				ToDate:           ev.Date,
+				DayConvention:    ctx.DayConvention,
+				Curve:            ctx.Curve,
+			}); prep > 0 {
 				remaining = roundMoney(remaining - prep)
 				cfs = append(cfs, emitPrepayment(deal, ctx, fromPrincipal, ev.Date, prep, remaining, currentRate, subCurrentRate))
 
@@ -200,7 +208,6 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 					pmt = roundMoney(pmt)
 				}
 			}
-			//
 
 			fromPrincipal = ev.Date
 			accruedInterestOnPrincipal = 0

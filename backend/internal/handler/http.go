@@ -113,7 +113,9 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			return nil
 		}
 
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, onFlows)
+		//заглушка для behavior, тк для MPV curve в расчете behavior не используется
+		baselineCurve := cashflow.ScenarioCurve{Scenario: "Baseline"}
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, baselineCurve, onFlows)
 		if err != nil {
 			h.log.Error("process failed", "err", err)
 			response.Json(w, map[string]string{"error": "internal error"}, http.StatusInternalServerError)

@@ -147,8 +147,15 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			prevPrincipalDate := sched.Principal[it.i - 2].Date
 			cfs = append(cfs, emitPrincipal(deal, ctx, prevPrincipalDate, ev.Date, principal, roundMoney(remaining), currentRate, subCurrentRate))
 
-			//
-			if prep := calcPrepayment(remaining, deal.BehaviorModelCd, prevPrincipalDate, ev.Date, ctx.DayConvention); prep > 0 {
+			if prep := calcPrepayment(ctx.Behavior, PrepaymentInput{
+				Deal:             deal,
+				CurrentRate:      currentRate,
+				RemainingBalance: remaining,
+				FromDate:         fromPrincipal,
+				ToDate:           ev.Date,
+				DayConvention:    ctx.DayConvention,
+				Curve:            ctx.Curve,
+			}); prep > 0 {
 				remaining = roundMoney(remaining - prep)
 				cfs = append(cfs, emitPrepayment(deal, ctx, prevPrincipalDate, ev.Date, prep, remaining, currentRate, subCurrentRate))
 
@@ -158,7 +165,6 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 					fixedPrincipal = roundMoney(remaining / float64(remainingPayments))
 				}
 			}
-			//
 
 			fromPrincipal = ev.Date
 		}
