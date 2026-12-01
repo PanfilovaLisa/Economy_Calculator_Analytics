@@ -51,12 +51,12 @@ func buildSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 		return Schedules{}, false, err
 	}
 
-	if principal == nil {
+	if len(principal) == 0 {
 		if deal.Discriminator == DiscSIMPLE {
 			principal = []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}
 			pPeriod = "ENDDATE"
 		} else {
-			if interest != nil {
+			if len(interest) != 0 {
 				principal = interest
 				pPeriod = iPeriod
 			} else {
@@ -65,8 +65,8 @@ func buildSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 			}
 		}
 	}
-	if interest == nil {
-		if principal != nil {
+	if len(interest) == 0 {
+		if len(principal) != 0 {
 			interest = principal
 			iPeriod = pPeriod
 		} else {
@@ -111,7 +111,7 @@ func buildSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 	if err != nil {
 		return Schedules{}, false, err
 	}
-	if subInterest == nil {
+	if len(subInterest) == 0 {
 		return sched, false, nil
 	}
 	sched.SubInterest = subInterest

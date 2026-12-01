@@ -22,6 +22,7 @@ type flowContext struct {
 	SubIndices      *indexSeries
 	Behavior        BehaviorModel
 	Curve           CurveProvider
+	ScenarioName    string
 }
 
 func (ctx flowContext) Signed(x float64) float64 {
@@ -148,6 +149,12 @@ func prepareContext(
 	ctx.InitialRate = roundRate(initialRate)
 	ctx.SubInitialRate = roundRate(subInitialRate)
 
+	scenarioName := "Baseline"
+	if curve != nil {
+		scenarioName = curve.GetScenarioName()
+	}
+	ctx.ScenarioName = scenarioName
+	
 	return ctx, nil
 }
 
