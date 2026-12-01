@@ -60,12 +60,6 @@ type Stats struct {
 	FirstRowError string
 }
 
-type Result struct {
-	Stats
-	Cashflows []CashFlow
-	TotalPV   float64
-}
-
 func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, onFlows FlowHandler) (Stats, error) {
 	var (
 		mu    sync.Mutex
@@ -75,7 +69,6 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 	dealsCh := make(chan Deal, s.Workers*2)
 	g, gctx := errgroup.WithContext(ctx)
 
-	// Producer
 	g.Go(func() error {
 		defer close(dealsCh)
 		rowErrs, err := StreamDeals(gctx, file, dealsCh, 1000)
@@ -88,7 +81,6 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 		return err
 	})
 
-	// Workers
 	for i := 0; i < s.Workers; i++ {
 		g.Go(func() error {
 			for d := range dealsCh {

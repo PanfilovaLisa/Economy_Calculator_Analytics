@@ -134,3 +134,7 @@ func (cf CashFlow) GetReportDate() time.Time {
 func (cf CashFlow) GetPaymentAmount() float64 {
 	return cf.PrincipalAmount + cf.InterestAmount + cf.SubInterestAmount
 }
+
+func (cf CashFlow) GetDaysToPayment() int {
+	return cf.DaysToPayment
+}
