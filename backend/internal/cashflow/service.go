@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"analytics/configs"
 
@@ -21,7 +22,7 @@ type CashFlowService struct {
 }
 
 func NewCashFlowService(conf *configs.Config) *CashFlowService {
-	workers := 4
+	workers := 6
 	if conf != nil && conf.Server.Workers > 0 {
 		workers = conf.Server.Workers
 	}
@@ -53,20 +54,23 @@ func (s *CashFlowService) GenerateCashFlows(deal Deal) ([]CashFlow, error) {
 	}
 }
 
+// Stats собирает статистику обработки портфеля
 type Stats struct {
 	Loaded        int
 	DealErrors    []*DealError
 	RowErrors     int
 	FirstRowError string
+
+	// Тайминги для профилирования
+	TimeParseCSV         time.Duration
+	TimeGenerateCF       time.Duration
+	TimeValuation        time.Duration
+	TimeProcessPortfolio time.Duration
 }
 
-type Result struct {
-	Stats
-	Cashflows []CashFlow
-	TotalPV   float64
-}
-
+// ProcessPortfolio запускает воркеры и вызывает onFlows для каждой сделки.
 func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, onFlows FlowHandler) (Stats, error) {
+	startAll := time.Now()
 	var (
 		mu    sync.Mutex
 		stats Stats
@@ -77,6 +81,13 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 
 	// Producer
 	g.Go(func() error {
+		startParse := time.Now()
+		defer func() {
+			mu.Lock()
+			stats.TimeParseCSV = time.Since(startParse)
+			mu.Unlock()
+		}()
+
 		defer close(dealsCh)
 		rowErrs, err := StreamDeals(gctx, file, dealsCh, 1000)
 		mu.Lock()
@@ -96,7 +107,15 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 				stats.Loaded++
 				mu.Unlock()
 
+				// Замер генерации потоков
+				startGen := time.Now()
 				flows, err := s.GenerateCashFlows(d)
+				genDuration := time.Since(startGen)
+
+				mu.Lock()
+				stats.TimeGenerateCF += genDuration
+				mu.Unlock()
+
 				if err != nil {
 					var de *DealError
 					if errors.As(err, &de) {
@@ -109,6 +128,8 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 				}
 
 				if onFlows != nil {
+					// Замер валюации
+					startVal := time.Now()
 					if err := onFlows(d, flows); err != nil {
 						var de *DealError
 						if errors.As(err, &de) {
@@ -119,6 +140,10 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 						}
 						return fmt.Errorf("deal %d handler failed: %w", d.DealID, err)
 					}
+					
+					mu.Lock()
+					stats.TimeValuation += time.Since(startVal)
+					mu.Unlock()
 				}
 			}
 			return nil
@@ -129,5 +154,6 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 		return stats, err
 	}
 
+	stats.TimeProcessPortfolio = time.Since(startAll)
 	return stats, nil
 }

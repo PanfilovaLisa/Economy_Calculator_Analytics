@@ -1,13 +1,12 @@
 package cashflow
 
 import (
+	"bufio"
+	"bytes"
 	"context"
-	"encoding/csv"
 	"fmt"
 	"io"
-	"log"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -15,19 +14,20 @@ var requiredDealCols = []string{
 	"report_dttm", "deal_id", "currency_id", "current_principal_amt",
 }
 
+// StreamDeals читает CSV через bufio.Reader без лишних аллокаций.
 func StreamDeals(ctx context.Context, r io.Reader, out chan<- Deal, maxRowErrs int) (rowErrs []error, err error) {
-	cr := csv.NewReader(r)
-	cr.Comma = ';'
-	cr.ReuseRecord = true
-	cr.FieldsPerRecord = -1
+	br := bufio.NewReaderSize(r, 1024*1024) // 1 MB
 
-	headers, err := cr.Read()
-	if err != nil {
+	// Заголовок
+	headerLine, err := br.ReadSlice('\n')
+	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("read header: %w", err)
 	}
+	headerLine = bytes.TrimRight(headerLine, "\r\n")
+	headers := bytes.Split(headerLine, []byte{';'})
 	col := make(map[string]int, len(headers))
 	for i, h := range headers {
-		col[strings.TrimSpace(h)] = i
+		col[string(bytes.TrimSpace(h))] = i
 	}
 	for _, req := range requiredDealCols {
 		if _, ok := col[req]; !ok {
@@ -35,228 +35,203 @@ func StreamDeals(ctx context.Context, r io.Reader, out chan<- Deal, maxRowErrs i
 		}
 	}
 
-	for line := 2; ; line++ {
+	// Переиспользуемые буферы
+	lineNum := 1
+	for {
+		lineNum++
 		select {
 		case <-ctx.Done():
 			return rowErrs, ctx.Err()
 		default:
 		}
 
-		rec, err := cr.Read()
+		line, err := br.ReadSlice('\n')
 		if err == io.EOF {
-			break
+			if len(line) == 0 {
+				break
+			}
+		} else if err != nil {
+			return rowErrs, fmt.Errorf("read line %d: %w", lineNum, err)
 		}
-		if err != nil {
-			return rowErrs, fmt.Errorf("line %d: %w", line, err)
+
+		line = bytes.TrimRight(line, "\r\n")
+		if len(line) == 0 {
+			continue
 		}
+
+		// Режем по ';' на []byte (без string)
+		rec := bytes.Split(line, []byte{';'})
+
 		if len(rec) != len(headers) {
 			if len(rowErrs) < maxRowErrs {
-				rowErrs = append(rowErrs, fmt.Errorf("line %d: field count %d != %d", line, len(rec), len(headers)))
+				rowErrs = append(rowErrs, fmt.Errorf("line %d: field count %d != %d", lineNum, len(rec), len(headers)))
 			}
 			continue
 		}
 
-		d := dealFromRecord(rec, col)
+		d := dealFromRecordBytes(rec, col)
 
 		select {
 		case out <- d:
 		case <-ctx.Done():
 			return rowErrs, ctx.Err()
 		}
+
+		if err == io.EOF {
+			break
+		}
 	}
 	return rowErrs, nil
 }
 
-func ReadDeals(r io.Reader) ([]Deal, error) {
-	ctx := context.Background()
-	ch := make(chan Deal, 256)
-	var deals []Deal
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for d := range ch {
-			deals = append(deals, d)
-		}
-	}()
-
-	rowErrs, err := StreamDeals(ctx, r, ch, 1000)
-	close(ch)
-	<-done
-
-	if len(rowErrs) > 0 {
-		log.Printf("ReadDeals: %d строк пропущено (первые: %v)", len(rowErrs), rowErrs[0])
-	}
-	return deals, err
-}
-
-func dealFromRecord(rec []string, col map[string]int) Deal {
-	get := func(name string) string {
+func dealFromRecordBytes(rec [][]byte, col map[string]int) Deal {
+	get := func(name string) []byte {
 		if i, ok := col[name]; ok && i < len(rec) {
 			return rec[i]
 		}
-		return ""
+		return nil
 	}
 
 	return Deal{
-		ReportDate:    parseTime(get("report_dttm")),
-		Discriminator: parseCode("discriminator", get("discriminator")),
-		DealID:        parseInt(get("deal_id")),
-		Currency:      parseString(get("currency_id")),
+		ReportDate:    parseTimeBytes(get("report_dttm")),
+		Discriminator: parseCodeBytes(get("discriminator")),
+		DealID:        parseIntBytes(get("deal_id")),
+		Currency:      string(get("currency_id")),
 
-		StartPrincipalAmt:   parseFloatPtr(get("start_principal_amt")),
-		CurrentPrincipalAmt: parseFloat(get("current_principal_amt")),
+		StartPrincipalAmt:   parseFloatPtrBytes(get("start_principal_amt")),
+		CurrentPrincipalAmt: parseFloatBytes(get("current_principal_amt")),
 
-		DealDate:     parseTime(get("deal_dttm")),
-		MaturityDate: parseTime(get("maturity_dttm")),
-		DealReportDt: parseTime(get("deal_report_dttm")),
+		DealDate:     parseTimeBytes(get("deal_dttm")),
+		MaturityDate: parseTimeBytes(get("maturity_dttm")),
+		DealReportDt: parseTimeBytes(get("deal_report_dttm")),
 
-		RateType:          parseCode("rate_type_cd", get("rate_type_cd")),
-		InterestRate:      parseFloat(get("interest_rate")),
-		BaseIndicator:     parseString(get("base_indicator")),
-		BaseIndicatorRate: parseFloatPtr(get("base_indicator_rate")),
-		DayConvention:     parseString(get("day_convention_cd")),
-		AccruedInterest:   parseFloatPtr(get("accrued_interest")),
+		RateType:          parseCodeBytes(get("rate_type_cd")),
+		InterestRate:      parseFloatBytes(get("interest_rate")),
+		BaseIndicator:     string(get("base_indicator")),
+		BaseIndicatorRate: parseFloatPtrBytes(get("base_indicator_rate")),
+		DayConvention:     string(get("day_convention_cd")),
+		AccruedInterest:   parseFloatPtrBytes(get("accrued_interest")),
 
-		InterestPayStart:  parseTimePtr(get("interest_payment_rule_start_dttm")),
-		InterestPayPeriod: parseString(get("interest_payment_rule_period_cd")),
-		InterestPayDayNum: parseIntPtr(get("interest_payment_rule_day_num")),
+		InterestPayStart:  parseTimePtrBytes(get("interest_payment_rule_start_dttm")),
+		InterestPayPeriod: string(get("interest_payment_rule_period_cd")),
+		InterestPayDayNum: parseIntPtrBytes(get("interest_payment_rule_day_num")),
 
-		RegularPayStart:  parseTimePtr(get("regular_payment_rule_start_dttm")),
-		RegularPayPeriod: parseString(get("regular_payment_rule_period_cd")),
-		RegularPayDayNum: parseIntPtr(get("regular_payment_rule_day_num")),
+		RegularPayStart:  parseTimePtrBytes(get("regular_payment_rule_start_dttm")),
+		RegularPayPeriod: string(get("regular_payment_rule_period_cd")),
+		RegularPayDayNum: parseIntPtrBytes(get("regular_payment_rule_day_num")),
 
-		RepricingRuleStart:  parseTimePtr(get("repricing_rule_start_dttm")),
-		RepricingRulePeriod: parseString(get("repricing_rule_period_cd")),
-		RepricingRuleDayNum: parseIntPtr(get("repricing_rule_day_num")),
-		RepricingDttmFloat:  parseString(get("repricing_dttm_schedule")),
-		RepricingRateFloat:  parseString(get("repricing_dttm_rate_schedule")),
-		RepricingRateFixed:  parseString(get("repricing_dttm_rate_schedule_fixed")),
+		RepricingRuleStart:  parseTimePtrBytes(get("repricing_rule_start_dttm")),
+		RepricingRulePeriod: string(get("repricing_rule_period_cd")),
+		RepricingRuleDayNum: parseIntPtrBytes(get("repricing_rule_day_num")),
+		RepricingDttmFloat:  string(get("repricing_dttm_schedule")),
+		RepricingRateFloat:  string(get("repricing_dttm_rate_schedule")),
+		RepricingRateFixed:  string(get("repricing_dttm_rate_schedule_fixed")),
 
-		Product:         parseString(get("product")),
-		BehaviorModelCd: parseString(get("behavior_model_cd")),
+		Product:         string(get("product")),
+		BehaviorModelCd: string(get("behavior_model_cd")),
 
-		ManualInterestPayment:  parseString(get("interest_payment")),
-		ManualPrincipalPayment: parseString(get("principal_payment")),
+		ManualInterestPayment:  string(get("interest_payment")),
+		ManualPrincipalPayment: string(get("principal_payment")),
 
-		CapLimitInterestRate:   parseFloatPtr(get("cap_limit_interest_rate")),
-		FloorLimitInterestRate: parseFloatPtr(get("floor_limit_interest_rate")),
+		CapLimitInterestRate:   parseFloatPtrBytes(get("cap_limit_interest_rate")),
+		FloorLimitInterestRate: parseFloatPtrBytes(get("floor_limit_interest_rate")),
 
-		SubRateTypeCd:             parseString(get("sub_rate_type_cd")),
-		SubInterestRate:           parseFloatPtr(get("sub_interest_rate")),
-		SubFloatIndicator:         parseString(get("sub_float_indicator")),
-		SubPaymentRulePeriodCd:    parseString(get("sub_payment_rule_period_cd")),
-		SubPaymentRuleDayNum:      parseIntPtr(get("sub_payment_rule_day_num")),
-		SubPaymentRuleStartDttm:   parseTimePtr(get("sub_payment_rule_start_dttm")),
-		SubRepricingRuleStartDttm: parseTimePtr(get("sub_repricing_rule_start_dttm")),
-		SubRepricingRulePeriodCd:  parseString(get("sub_repricing_rule_period_cd")),
-		SubRepricingRuleDayNum:    parseIntPtr(get("sub_repricing_rule_day_num")),
-		SubCapLimitInterestRate:   parseFloatPtr(get("sub_cap_limit_interest_rate")),
-		SubFloorLimitInterestRate: parseFloatPtr(get("sub_floor_limit_interest_rate")),
-		SubCoeffIndex:             parseFloatPtr(get("sub_coeff_index")),
-		SubRepricingFirstEventFlg: parseIntPtr(get("sub_repricing_rule_first_event_flg")),
+		SubRateTypeCd:             string(get("sub_rate_type_cd")),
+		SubInterestRate:           parseFloatPtrBytes(get("sub_interest_rate")),
+		SubFloatIndicator:         string(get("sub_float_indicator")),
+		SubPaymentRulePeriodCd:    string(get("sub_payment_rule_period_cd")),
+		SubPaymentRuleDayNum:      parseIntPtrBytes(get("sub_payment_rule_day_num")),
+		SubPaymentRuleStartDttm:   parseTimePtrBytes(get("sub_payment_rule_start_dttm")),
+		SubRepricingRuleStartDttm: parseTimePtrBytes(get("sub_repricing_rule_start_dttm")),
+		SubRepricingRulePeriodCd:  string(get("sub_repricing_rule_period_cd")),
+		SubRepricingRuleDayNum:    parseIntPtrBytes(get("sub_repricing_rule_day_num")),
+		SubCapLimitInterestRate:   parseFloatPtrBytes(get("sub_cap_limit_interest_rate")),
+		SubFloorLimitInterestRate: parseFloatPtrBytes(get("sub_floor_limit_interest_rate")),
+		SubCoeffIndex:             parseFloatPtrBytes(get("sub_coeff_index")),
+		SubRepricingFirstEventFlg: parseIntPtrBytes(get("sub_repricing_rule_first_event_flg")),
 
-		IndicatorLagCd:    parseString(get("indicator_lag_cd")),
-		SubIndicatorLagCd: parseString(get("sub_indicator_lag_cd")),
+		IndicatorLagCd:    string(get("indicator_lag_cd")),
+		SubIndicatorLagCd: string(get("sub_indicator_lag_cd")),
 	}
 }
 
-func logParseError(field, raw, reason string) {
-	log.Printf("parse warning: field=%q value=%q: %s", field, raw, reason)
-}
-
-func parseString(s string) string {
-	return strings.TrimSpace(s)
-}
-
-func parseCode(field, s string) string {
-	raw := s
-	s = strings.ToUpper(strings.TrimSpace(s))
-	if s == "" {
-		logParseError(field, raw, "empty")
-		return ""
-	}
-	return s
-}
-
-func parseTime(s string) time.Time {
-	s = strings.TrimSpace(s)
-	if s == "" {
+func parseTimeBytes(b []byte) time.Time {
+	if len(b) < 10 {
 		return time.Time{}
 	}
-	t, err := time.Parse("02.01.2006", s)
-	if err != nil {
-		log.Printf("ВНИМАНИЕ: ошибка парсинга даты '%s': %v", s, err)
+	day, err1 := strconv.Atoi(string(b[0:2]))
+	month, err2 := strconv.Atoi(string(b[3:5]))
+	year, err3 := strconv.Atoi(string(b[6:10]))
+	if err1 != nil || err2 != nil || err3 != nil {
 		return time.Time{}
 	}
-	return t
+	return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
 }
 
-func parseTimePtr(s string) *time.Time {
-	s = strings.TrimSpace(s)
-	if s == "" {
+func parseTimePtrBytes(b []byte) *time.Time {
+	if len(b) < 10 {
 		return nil
 	}
-	var t time.Time
-	var err error
-	if t, err = time.Parse("2006-01-02", s); err != nil {
-		if t, err = time.Parse("02.01.2006", s); err != nil {
-			log.Printf("ВНИМАНИЕ: ошибка парсинга даты '%s': %v", s, err)
-			return nil
-		}
+	t := parseTimeBytes(b)
+	if t.IsZero() {
+		return nil
 	}
 	return &t
 }
 
-func parseFloat(s string) float64 {
-	s = strings.TrimSpace(s)
-	if s == "" {
+func parseFloatBytes(b []byte) float64 {
+	if len(b) == 0 {
 		return 0.0
 	}
-	s = strings.Replace(s, ",", ".", -1)
-	f, err := strconv.ParseFloat(s, 64)
+	if bytes.IndexByte(b, ',') >= 0 {
+		b = bytes.ReplaceAll(b, []byte{','}, []byte{'.'})
+	}
+	f, err := strconv.ParseFloat(string(b), 64)
 	if err != nil {
-		log.Printf("ВНИМАНИЕ: ошибка парсинга числа '%s': %v", s, err)
 		return 0.0
 	}
 	return f
 }
 
-func parseFloatPtr(s string) *float64 {
-	s = strings.TrimSpace(s)
-	if s == "" {
+func parseFloatPtrBytes(b []byte) *float64 {
+	if len(b) == 0 {
 		return nil
 	}
-	s = strings.Replace(s, ",", ".", -1)
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		log.Printf("ВНИМАНИЕ: ошибка парсинга числа '%s': %v", s, err)
-		return nil
-	}
+	f := parseFloatBytes(b)
 	return &f
 }
 
-func parseInt(s string) int {
-	s = strings.TrimSpace(s)
-	if s == "" {
+func parseIntBytes(b []byte) int {
+	if len(b) == 0 {
 		return 0
 	}
-	i, err := strconv.Atoi(s)
+	i, err := strconv.Atoi(string(b))
 	if err != nil {
-		log.Printf("ВНИМАНИЕ: ошибка парсинга целого числа '%s': %v", s, err)
 		return 0
 	}
 	return i
 }
 
-func parseIntPtr(s string) *int {
-	s = strings.TrimSpace(s)
-	if s == "" {
+func parseIntPtrBytes(b []byte) *int {
+	if len(b) == 0 {
 		return nil
 	}
-	i, err := strconv.Atoi(s)
+	i, err := strconv.Atoi(string(b))
 	if err != nil {
-		log.Printf("ВНИМАНИЕ: ошибка парсинга целого числа '%s': %v", s, err)
 		return nil
 	}
 	return &i
+}
+
+func parseCodeBytes(b []byte) string {
+	// ToUpper для ASCII
+	res := make([]byte, len(b))
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 32
+		}
+		res[i] = c
+	}
+	return string(res)
 }

@@ -1,10 +1,10 @@
 package handler
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"analytics/configs"
 	"analytics/internal/cashflow"
@@ -14,14 +14,12 @@ import (
 
 type CashFlowHandlerDeps struct {
 	CashFlowService *cashflow.CashFlowService
-	ValuationEngine *valuation.Engine
 	Config          *configs.Config
 	Logger          *slog.Logger
 }
 
 type CashFlowHandler struct {
 	svc       *cashflow.CashFlowService
-	valEngine *valuation.Engine
 	conf      *configs.Config
 	log       *slog.Logger
 	maxUpload int64
@@ -37,44 +35,32 @@ func NewCashFlowHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 		svc:       deps.CashFlowService,
 		conf:      deps.Config,
 		log:       logger,
-		maxUpload: 32 << 20, // 32 MB
+		maxUpload: 1 << 30, // 32 MB
 	}
-	if deps.Config != nil && deps.Config.Server.MaxUploadBytes > 0 {
-		h.maxUpload = deps.Config.Server.MaxUploadBytes
-	}
+	// if deps.Config != nil && deps.Config.Server.MaxUploadBytes > 0 {
+	// 	h.maxUpload = deps.Config.Server.MaxUploadBytes
+	// }
 
 	router.HandleFunc("POST /calculate", h.Calculate())
 }
 
 type calcResponse struct {
-	Status             string                `json:"status"`
-	DealsLoaded        int                   `json:"deals_loaded"`
-	CashflowsGenerated int                   `json:"cashflows_generated"`
-	Errors             int                   `json:"errors"`
-	RowErrors          int                   `json:"row_errors"`
-	FirstDealError     string                `json:"first_deal_error,omitempty"`
-	FirstRowError      string                `json:"first_row_error,omitempty"`
-	TotalPV            float64               `json:"total_pv"`
-	Cashflows          []cashflow.CashFlow   `json:"cashflows"`
+	Status             string                   `json:"status"`
+	DealsLoaded        int                      `json:"deals_loaded"`
+	CashflowsGenerated int                      `json:"cashflows_generated"`
+	Errors             int                      `json:"errors"`
+	RowErrors          int                      `json:"row_errors"`
+	FirstDealError     string                   `json:"first_deal_error,omitempty"`
+	FirstRowError      string                   `json:"first_row_error,omitempty"`
+	TotalPV            float64                  `json:"total_pv"`
+	Timings            map[string]time.Duration `json:"timings,omitempty"`
 }
 
 func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Валидация HTTP
-		r.Body = http.MaxBytesReader(w, r.Body, h.maxUpload)
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
-			var mbe *http.MaxBytesError
-			if errors.As(err, &mbe) {
-				response.Json(w, map[string]string{"error": "file too large"}, http.StatusRequestEntityTooLarge)
-				return
-			}
-			response.Json(w, map[string]string{"error": "bad form: " + err.Error()}, http.StatusBadRequest)
-			return
-		}
-		if r.MultipartForm != nil {
-			defer r.MultipartForm.RemoveAll()
-		}
+		handlerStart := time.Now()
 
+		// 1. Получаем файл напрямую (без ParseMultipartForm и MaxBytesReader)
 		file, fh, err := r.FormFile("file")
 		if err != nil {
 			response.Json(w, map[string]string{"error": "file required (field 'file')"}, http.StatusBadRequest)
@@ -82,30 +68,42 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		}
 		defer file.Close()
 
+		// 2. Проверяем размер вручную
+		if fh.Size > h.maxUpload {
+			response.Json(w, map[string]string{"error": "file too large"}, http.StatusRequestEntityTooLarge)
+			return
+		}
+
 		h.log.Info("calculate: start", "file", fh.Filename, "size", fh.Size)
 
 		var (
-			mu       sync.Mutex
-			allFlows []cashflow.CashFlow
-			totalPV  float64
+			mu         sync.Mutex
+			flowsCount int
+			// allFlows   []cashflow.CashFlow
+			totalPV    float64
+			valTimings time.Duration
 		)
 
 		testCurve := &valuation.FlatCurve{AnnualRate: 0.15}
 
+		// 3. Колбэк для обработки каждой сделки
 		onFlows := func(deal cashflow.Deal, flows []cashflow.CashFlow) error {
-			valFlows := make([]valuation.Flow, len(flows))
-			for i, cf := range flows {
-				valFlows[i] = cf
-			}
+			valStart := time.Now()
 
-			dealPV, err := h.valEngine.CalculatePV(valFlows, testCurve)
+			// Создаем ЛОКАЛЬНЫЙ движок для этой сделки
+			localEngine := valuation.NewEngine()
+
+			// Вызов через дженерик. Никакой конвертации!
+			dealPV, err := valuation.CalculatePV(localEngine, flows, testCurve)
 			if err != nil {
 				return &cashflow.DealError{DealID: deal.DealID, Err: err}
 			}
 
 			mu.Lock()
 			totalPV += dealPV
-			allFlows = append(allFlows, flows...)
+			valTimings += time.Since(valStart)
+			// allFlows = append(allFlows, flows...) // Оставляем для подсчета CashflowsGenerated
+			flowsCount += len(flows)
 			mu.Unlock()
 
 			return nil
@@ -118,11 +116,11 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			return
 		}
 
-
 		h.log.Info("calculate: done",
 			"file", fh.Filename,
 			"loaded", stats.Loaded,
-			"generated", len(allFlows),
+			"generated", flowsCount,
+			// "generated", len(allFlows),
 			"errors", len(stats.DealErrors),
 			"total_pv", totalPV,
 		)
@@ -132,16 +130,26 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			firstDeal = stats.DealErrors[0].Error()
 		}
 
-		response.Json(w, calcResponse{
+		resp := calcResponse{
 			Status:             "success",
 			DealsLoaded:        stats.Loaded,
-			CashflowsGenerated: len(allFlows),
+			CashflowsGenerated: flowsCount,
+			// CashflowsGenerated: len(allFlows),
 			Errors:             len(stats.DealErrors),
 			RowErrors:          stats.RowErrors,
 			FirstDealError:     firstDeal,
 			FirstRowError:      stats.FirstRowError,
 			TotalPV:            totalPV,
-			Cashflows:          allFlows,
-		}, http.StatusOK)
+		}
+
+		resp.Timings = map[string]time.Duration{
+			"csv_parsing":   stats.TimeParseCSV / 1_000_000_000,
+			"generate_cf":   stats.TimeGenerateCF / 1_000_000_000,
+			"valuation":     valTimings / 1_000_000_000,
+			"total_service": stats.TimeProcessPortfolio / 1_000_000_000,
+			"total_handler": time.Since(handlerStart) / 1_000_000_000,
+		}
+
+		response.Json(w, resp, http.StatusOK)
 	}
 }
