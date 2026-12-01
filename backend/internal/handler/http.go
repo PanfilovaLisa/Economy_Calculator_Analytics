@@ -84,17 +84,22 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		}
 		defer file.Close()
 
+		includeCashflow := r.FormValue("include_cashflow") == "true"
+
 		h.log.Info("calculate: start", "file", fh.Filename, "size", fh.Size)
 
 		var (
-			mu       sync.Mutex
-			allFlows []cashflow.CashFlow
-			totalPV  float64
+			mu         sync.Mutex
+			allFlows   []cashflow.CashFlow
+			flowsCount int
+			totalPV    float64
 		)
 
 		testCurve := &valuation.FlatCurve{AnnualRate: 0.15}
 
-		onFlows := func(deal cashflow.Deal, flows []cashflow.CashFlow) error {
+		onFlows := func(deal cashflow.Deal, flowsByScenario map[string][]cashflow.CashFlow) error {
+			flows := flowsByScenario["Baseline"]
+
 			valFlows := make([]valuation.Flow, len(flows))
 			for i, cf := range flows {
 				valFlows[i] = cf
@@ -107,26 +112,30 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 
 			mu.Lock()
 			totalPV += dealPV
-			allFlows = append(allFlows, flows...)
+			flowsCount += len(flows)
+			if includeCashflow {
+				allFlows = append(allFlows, flows...)
+			}
 			mu.Unlock()
 
 			return nil
 		}
 
-		//заглушка для behavior, тк для MPV curve в расчете behavior не используется
-		baselineCurve := cashflow.ScenarioCurve{Scenario: "Baseline"}
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, baselineCurve, onFlows)
+		//потом изменить, должны быть сценарии которые нужны для valution
+		curves := cashflow.CurveSet{
+			"Baseline": testCurve,
+		}
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, curves, onFlows)
 		if err != nil {
 			h.log.Error("process failed", "err", err)
 			response.Json(w, map[string]string{"error": "internal error"}, http.StatusInternalServerError)
 			return
 		}
 
-
 		h.log.Info("calculate: done",
 			"file", fh.Filename,
 			"loaded", stats.Loaded,
-			"generated", len(allFlows),
+			"generated", flowsCount,
 			"errors", len(stats.DealErrors),
 			"total_pv", totalPV,
 		)
@@ -139,7 +148,7 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		response.Json(w, calcResponse{
 			Status:             "success",
 			DealsLoaded:        stats.Loaded,
-			CashflowsGenerated: len(allFlows),
+			CashflowsGenerated: flowsCount,
 			Errors:             len(stats.DealErrors),
 			RowErrors:          stats.RowErrors,
 			FirstDealError:     firstDeal,

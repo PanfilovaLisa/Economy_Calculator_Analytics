@@ -4,6 +4,7 @@ import (
 	"math"
 	"fmt"
 	"time"
+	"context"
 )
 
 type flowContext struct {
@@ -20,7 +21,7 @@ type flowContext struct {
 	Indices               *indexSeries
 	SubIndices            *indexSeries
 	Behavior              BehaviorModel
-	Curve                 ScenarioCurve
+	Curve                 CurveProvider
 } 
 
 func (ctx flowContext) Signed(x float64) float64 {
@@ -30,7 +31,13 @@ func (ctx flowContext) Signed(x float64) float64 {
 	return x
 }
 
-func prepareContext(deal Deal, indices map[string]indexSeries, behaviorModel BehaviorModel, curve ScenarioCurve) (flowContext, error) {
+func prepareContext(
+	reqCtx context.Context,
+	deal Deal, 
+	idxProvider IndexProvider, 
+	behaviorModel BehaviorModel, 
+	curve CurveProvider,
+	) (flowContext, error) {
 	if deal.CurrentPrincipalAmt == 0 {
 		return flowContext{}, fmt.Errorf("zero current principal")
 	}
@@ -63,33 +70,38 @@ func prepareContext(deal Deal, indices map[string]indexSeries, behaviorModel Beh
 	}
 	conv := normalizeDayConvention(deal.DayConvention)
 
-	//инициализация индекса для сделки
 	var rateSeries *indexSeries
 	var subRateSeries *indexSeries
 	if deal.RateType == RateFloat && deal.BaseIndicator != "" {
-		series, ok := indices[deal.BaseIndicator]
-		if !ok {
-			return flowContext{}, fmt.Errorf("float deal %d: index %q not loaded", deal.DealID, deal.BaseIndicator)
+		if idxProvider == nil {
+			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
+		}
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.BaseIndicator, deal.ReportDate)
+		if err != nil {
+			return flowContext{}, fmt.Errorf("float deal %d: load index %q: %w", deal.DealID, deal.BaseIndicator, err)
 		}
 		rateSeries = &series
 	}
 	if deal.SubRateTypeCd == RateFloat && deal.SubFloatIndicator != "" {
-		series, ok := indices[deal.SubFloatIndicator]
-		if !ok {
-			return flowContext{}, fmt.Errorf("float deal %d: sub index %q not loaded", deal.DealID, deal.SubFloatIndicator)
+		if idxProvider == nil {
+			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
+		}
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.SubFloatIndicator, deal.ReportDate)
+		if err != nil {
+			return flowContext{}, fmt.Errorf("float deal %d: load sub index %q: %w", deal.DealID, deal.SubFloatIndicator, err)
 		}
 		subRateSeries = &series
 	}
 
 	ctx := flowContext{
-		StartDate:             start,
-		Remaining:             remaining,
-		DayConvention:         conv,
-		IsDeposit:             isDeposit,
-		Indices:               rateSeries,
-		SubIndices:            subRateSeries,
-		Behavior:              behaviorModel,
-		Curve:                 curve,
+		StartDate:     start,
+		Remaining:     remaining,
+		DayConvention: conv,
+		IsDeposit:     isDeposit,
+		Indices:       rateSeries,
+		SubIndices:    subRateSeries,
+		Behavior:      behaviorModel,
+		Curve:         curve,
 	}
 	
 	accruedInterest := 0.0

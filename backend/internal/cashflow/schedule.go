@@ -108,3 +108,54 @@ func addMonths(t time.Time, months int) time.Time {
 func addYears(t time.Time, years int) time.Time {
 	return addMonths(t, years*12)
 }
+
+//определяет дату окончания периода репрайсинга для расчёта форвардной ставки
+func nextRepricingEndDate(dates []scheduleItem, idx int, period string, anchorDay int, maturity time.Time) time.Time {
+	if idx+1 < len(dates) {
+		return dates[idx+1].Date
+	}
+	
+	if period != "" && period != "ENDDATE" {
+		if next, err := nextDate(dates[idx].Date, period, anchorDay); err == nil && next.After(dates[idx].Date) {
+			if next.Before(maturity) {
+				return next
+			}
+		}
+	}
+	
+	return maturity
+}
+
+// возвращает значение базового индекса на дату repricingDate:
+// - для <= ReportDate берёт из истории (series)
+// - для > ReportDate считает форвардную ставку из ctx.Curve (если кривая nil, ошибка)
+func resolveFloatIndexRate(
+	repricingDate time.Time,
+	endDate time.Time,
+	deal Deal,
+	ctx flowContext,
+	series *indexSeries,
+) (float64, error) {
+	if !repricingDate.After(deal.ReportDate) {
+		if series == nil {
+			return 0, fmt.Errorf("historical index series is nil for date %s", repricingDate.Format("2006-01-02"))
+		}
+		rate, ok := series.rateAt(repricingDate)
+		if !ok {
+			return 0, fmt.Errorf("historical index rate not found for date %s", repricingDate.Format("2006-01-02"))
+		}
+		return rate, nil
+	}
+
+	if ctx.Curve == nil {
+		return 0, fmt.Errorf("curve is nil: required for future repricing on %s", repricingDate.Format("2006-01-02"))
+	}
+
+	fwd, ok := forwardRateFromCurve(ctx.Curve, deal.ReportDate, repricingDate, endDate, ctx.DayConvention)
+	if !ok {
+		return 0, fmt.Errorf("failed to calculate forward rate for [%s .. %s]",
+			repricingDate.Format("2006-01-02"), endDate.Format("2006-01-02"))
+	}
+
+	return fwd, nil
+}

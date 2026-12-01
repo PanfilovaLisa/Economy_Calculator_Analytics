@@ -8,6 +8,7 @@ import (
 	"analytics/internal/cashflow"
 	"analytics/internal/csv"
 	"analytics/pkg/response"
+	"analytics/internal/valuation"
 )
 
 func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
@@ -49,7 +50,9 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 			rowsCount int
 		)
 
-		onFlows := func(deal cashflow.Deal, flows []cashflow.CashFlow) error {
+		onFlows := func(deal cashflow.Deal, flowsByScenario map[string][]cashflow.CashFlow) error {
+			flows := flowsByScenario["Baseline"]
+
 			mu.Lock()
 			defer mu.Unlock()
 
@@ -64,9 +67,10 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 			return nil
 		}
 
-		//заглушка для behavior, тк для MPV curve в расчете behavior не используется
-		baselineCurve := cashflow.ScenarioCurve{Scenario: "Baseline"}
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, baselineCurve, onFlows)
+		curves := cashflow.CurveSet{
+			"Baseline": &valuation.ExcelTestCurve{},
+		}
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, curves, onFlows)
 		if err != nil {
 			_ = csvWriter.Close()
 			h.log.Error("cashflow_csv: process failed", "err", err)

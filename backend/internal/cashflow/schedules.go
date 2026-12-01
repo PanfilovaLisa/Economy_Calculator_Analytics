@@ -275,10 +275,16 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]schedul
 			return nil, "", fmt.Errorf("float_repricing: %w", err)
 		}
 
+		if len(dates) > 1 && dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
+			dates = dates[:len(dates)-1]
+		}
+
 		for i := range dates {
-			if i == 0 && dates[i].Value == -1 { continue } //нужно потому что иногда программа добавляет в sched[0] несуществующую дату
-			raw := deal.InterestRate + dates[i].Value // маржа + индекс
-            dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+			if i == 0 && dates[i].Value == -1 {
+				continue
+			}
+			raw := deal.InterestRate + dates[i].Value
+			dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 		}
 
 		return dates, "", nil
@@ -294,15 +300,21 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]schedul
 			return nil, "", fmt.Errorf("float_repricing: %w", err)
 		}
 
-		//ищем в cbkey ставки которые актуальны на дату и заполняем value
+		if len(dates) > 1 && dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
+			dates = dates[:len(dates)-1]
+		}
+
 		for i := range dates {
-			if i == 0 && dates[i].Value == -1 { continue }
-			idx, ok := ctx.Indices.rateAt(dates[i].Date)
-			if !ok {
-				break
+			if i == 0 && dates[i].Value == -1 {
+				continue
 			}
-			raw := deal.InterestRate + idx   // маржа + индекс
-            dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+			endDt := nextRepricingEndDate(dates, i, "", 0, deal.MaturityDate)
+			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, deal, ctx, ctx.Indices)
+			if err != nil {
+				return nil, "", fmt.Errorf("float_repricing: %w", err)
+			}
+			raw := deal.InterestRate + idx
+			dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 		}
 
 		return dates, "", nil
@@ -310,39 +322,44 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]schedul
 
 	anchorDay, hasAnchor := getAnchor(deal.RepricingRuleDayNum, deal.RepricingRuleStart)
 	//RepricingRuleStart если этого нет, то просто считаю, что правило не задано
-	if deal.RepricingRulePeriod != "" && hasAnchor && deal.RepricingRuleStart != nil {
+	if deal.RepricingRulePeriod != "" && deal.RepricingRulePeriod != "ENDDATE" && hasAnchor && deal.RepricingRuleStart != nil {
 		var dates []scheduleItem
-		if deal.RepricingRulePeriod == "ENDDATE" {
-			dates = []scheduleItem{{start, -1, false}, {deal.MaturityDate, 0, false}}
-		} else {
-			dates, err = buildSchedule(*deal.RepricingRuleStart, deal.MaturityDate, start, deal.RepricingRulePeriod, anchorDay)
-			if err != nil {
-				return nil, "", fmt.Errorf("float_repricing: %w", err)
-			}
-			dates[0].Value = 0
+		dates, err = buildSchedule(*deal.RepricingRuleStart, deal.MaturityDate, start, deal.RepricingRulePeriod, anchorDay)
+		if err != nil {
+			return nil, "", fmt.Errorf("float_repricing: %w", err)
+		}
+		dates[0].Value = 0
+
+		if len(dates) > 1 && dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
+			dates = dates[:len(dates)-1]
 		}
 
 		//дальше ищем в cbkey ставки которые актуальны на дату и заполняем value
 		for i := range dates {
-			if i == 0 && dates[i].Value == -1 { continue }
-			idx, ok := ctx.Indices.rateAt(dates[i].Date)
-			if !ok {
-				break
+			if i == 0 && dates[i].Value == -1 {
+				continue
 			}
-			raw := deal.InterestRate + idx   // маржа + индекс
-            dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+			endDt := nextRepricingEndDate(dates, i, deal.RepricingRulePeriod, anchorDay, deal.MaturityDate)
+			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, deal, ctx, ctx.Indices)
+			if err != nil {
+				return nil, "", fmt.Errorf("float_repricing: %w", err)
+			}
+			raw := deal.InterestRate + idx
+			dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 		}
 
 		return dates, deal.RepricingRulePeriod, nil
 	}
 
-	dates := []scheduleItem{{start, 0, false}} //ничего не задано, поэтому делаем чтобы репрайсинг менялся только в дату начала
+	//ничего не задано или enddate, делаем чтобы репрайсинг менялся только в дату начала
+	dates := []scheduleItem{{start, 0, false}}
 
-	idx, ok := ctx.Indices.rateAt(dates[0].Date)
-	if !ok {
-		idx = 0
+	endDt := deal.MaturityDate
+	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, deal, ctx, ctx.Indices)
+	if err != nil {
+		return nil, "", fmt.Errorf("float_repricing: %w", err)
 	}
-	raw := deal.InterestRate + idx   // маржа + индекс
+	raw := deal.InterestRate + idx
 	dates[0].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 
 	return dates, "", nil
@@ -370,54 +387,56 @@ func buildSubInterest(deal Deal, ctx flowContext) ([]scheduleItem, string, error
 
 // строит расписание для sub-repricing (только по правилу)
 func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]scheduleItem, string, error) {
+	if deal.SubInterestRate == nil {
+		return nil, "", fmt.Errorf("sub_float_repricing: no SubInterestRate")
+	}
 	anchorDay, hasAnchor := getAnchor(deal.SubRepricingRuleDayNum, deal.SubRepricingRuleStartDttm)
 	//SubRepricingRuleStartDttm если этого нет, то просто считаю, что правило не задано
-	if deal.SubRepricingRulePeriodCd != "" && hasAnchor && deal.SubRepricingRuleStartDttm != nil {
-		var dates []scheduleItem
-		var err error
-		if deal.SubRepricingRulePeriodCd == "ENDDATE" {
-			dates = []scheduleItem{{start, -1, false}, {deal.MaturityDate, 0, false}}
-		} else {
-			dates, err = buildSchedule(*deal.SubRepricingRuleStartDttm, deal.MaturityDate, start, deal.SubRepricingRulePeriodCd, anchorDay)
-			if err != nil {
-				return nil, "", fmt.Errorf("float_repricing: %w", err)
-			}
-			dates[0].Value = 0
+	if deal.SubRepricingRulePeriodCd != "" && deal.SubRepricingRulePeriodCd != "ENDDATE" && hasAnchor && deal.SubRepricingRuleStartDttm != nil {
+		dates, err := buildSchedule(*deal.SubRepricingRuleStartDttm, deal.MaturityDate, start, deal.SubRepricingRulePeriodCd, anchorDay)
+		if err != nil {
+			return nil, "", fmt.Errorf("float_repricing: %w", err)
 		}
+		dates[0].Value = 0
 
 		coefIdx := 1.0
 		if deal.SubCoeffIndex != nil {
 			coefIdx = *deal.SubCoeffIndex
 		}
 
+		if len(dates) > 1 && dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
+			dates = dates[:len(dates)-1]
+		}
+
 		for i := range dates {
-			if i == 0 && dates[i].Value == -1 { continue }
-			idx, ok := ctx.SubIndices.rateAt(dates[i].Date)
-			if !ok {
-				break
+			if i == 0 && dates[i].Value == -1 {
+				continue
 			}
-			raw := *deal.SubInterestRate + idx*coefIdx   // маржа + индекс * CoeffIndex
-            dates[i].Value = clampRate(raw, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
+			endDt := nextRepricingEndDate(dates, i, deal.SubRepricingRulePeriodCd, anchorDay, deal.MaturityDate)
+			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, deal, ctx, ctx.SubIndices)
+			if err != nil {
+				return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
+			}
+			raw := *deal.SubInterestRate + idx*coefIdx
+			dates[i].Value = clampRate(raw, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
 		}
 
 		return dates, deal.SubRepricingRulePeriodCd, nil
 	}
 
-	dates := []scheduleItem{{start, 0, false}} //ничего не задано, поэтому делаем чтобы репрайсинг менялся только в дату начала
+	dates := []scheduleItem{{start, 0, false}}
 
 	coefIdx := 1.0
 	if deal.SubCoeffIndex != nil {
 		coefIdx = *deal.SubCoeffIndex
 	}
 
-	idx, ok := ctx.SubIndices.rateAt(dates[0].Date)
-	if !ok {
-		idx = 0
+	endDt := deal.MaturityDate
+	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, deal, ctx, ctx.SubIndices)
+	if err != nil {
+		return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
 	}
-	if deal.SubInterestRate == nil {
-		return nil, "", fmt.Errorf("float_repricing: no SubInterestRate")
-	}
-	raw := *deal.SubInterestRate + idx*coefIdx  // маржа + индекс * CoeffIndex
+	raw := *deal.SubInterestRate + idx*coefIdx
 	dates[0].Value = clampRate(raw, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
 
 	return dates, "", nil

@@ -6,49 +6,49 @@ import (
 	"time"
 )
 
-//точка кривой доходности из API (/curves/processed)
-type CurvePoint struct {
-	Tenor          float64 // срок в годах (0.25, 1.0, 5.0 и т.д.)
-	YieldRate      float64 // рыночная/шоковая ставка в долях (напр. 0.1406)
-	DiscountFactor float64
+type CurveProvider interface {
+	GetScenarioName() string
+	GetDiscountFactor(targetTenor float64) (float64, error)
 }
 
-//кривая конкретного сценария
-type ScenarioCurve struct {
-	Scenario string
-	Points   []CurvePoint // отсортированы по Tenor по возрастанию
-}
+// вычисляет подразумеваемую форвардную ставку на период [from, to]
+func forwardRateFromCurve(curve CurveProvider, reportDate, from, to time.Time, conv string) (float64, bool) {
+	if curve == nil {
+		return 0, false
+	}
+	tau := YearFraction(from, to, conv)
+	if tau <= 0 {
+		return 0, false
+	}
 
-//линейная интерполяция рыночной ставки на срок tauYears (в годах)
-func (c ScenarioCurve) MarketRateAt(tauYears float64) float64 {
-	if len(c.Points) == 0 {
-		return 0
-	}
-	if tauYears <= c.Points[0].Tenor {
-		return c.Points[0].YieldRate
-	}
-	last := c.Points[len(c.Points)-1]
-	if tauYears >= last.Tenor {
-		return last.YieldRate
-	}
-	for i := 1; i < len(c.Points); i++ {
-		p0, p1 := c.Points[i-1], c.Points[i]
-		if tauYears <= p1.Tenor {
-			w := (tauYears - p0.Tenor) / (p1.Tenor - p0.Tenor)
-			return p0.YieldRate + w*(p1.YieldRate-p0.YieldRate)
+	t1 := YearFraction(reportDate, from, conv)
+	t2 := YearFraction(reportDate, to, conv)
+
+	df1 := 1.0
+	if t1 > 0 {
+		var err error
+		df1, err = curve.GetDiscountFactor(t1)
+		if err != nil || df1 <= 0 {
+			return 0, false
 		}
 	}
-	return last.YieldRate
+
+	df2, err := curve.GetDiscountFactor(t2)
+	if err != nil || df2 <= 0 {
+		return 0, false
+	}
+
+	return (df1/df2 - 1.0) / tau, true
 }
 
 type PrepaymentInput struct {
 	Deal             Deal
-	CurrentRate      float64 
+	CurrentRate      float64
 	RemainingBalance float64
 	FromDate         time.Time
 	ToDate           time.Time
-	DayConvention    string 
-	Curve            ScenarioCurve
+	DayConvention    string
+	Curve            CurveProvider
 }
 
 type BehaviorModel interface {
@@ -71,7 +71,7 @@ func NewDefaultConstantBehaviorModel() *ConstantBehaviorModel {
 	}
 }
 
-//Заглушка для MVP
+// Заглушка для MVP
 func (m *ConstantBehaviorModel) CalcCPR(in PrepaymentInput) float64 {
 	code := strings.ToUpper(strings.TrimSpace(in.Deal.BehaviorModelCd))
 	return m.Rates[code]
