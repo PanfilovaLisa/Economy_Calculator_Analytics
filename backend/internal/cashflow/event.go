@@ -15,23 +15,23 @@ const (
 )
 
 type event struct {
-	Date  time.Time
-	Type  EventType
-	Value float64
+	Date    time.Time
+	Type    EventType
+	Value   float64
 	IsClose bool
 }
 
 type eventIter struct {
-	principal    []scheduleItem
-	subInterest  []scheduleItem
-	subRepricing []scheduleItem
-	interest     []scheduleItem
-	repricing    []scheduleItem
-	i, j, k, m, n  int
+	principal     []ScheduleItem
+	subInterest   []ScheduleItem
+	subRepricing  []ScheduleItem
+	interest      []ScheduleItem
+	repricing     []ScheduleItem
+	i, j, k, m, n int
 }
 
-func newEventIter(s schedules, rType string) *eventIter {
-	var repricing []scheduleItem
+func newEventIter(s Schedules, rType string) *eventIter {
+	var repricing []ScheduleItem
 	switch rType {
 	case RateFixed:
 		repricing = s.FixedSteps
@@ -39,16 +39,16 @@ func newEventIter(s schedules, rType string) *eventIter {
 		repricing = s.Repricing
 	}
 	return &eventIter{
-		principal: s.Principal,
-		subInterest: s.SubInterest,
+		principal:    s.Principal,
+		subInterest:  s.SubInterest,
 		subRepricing: s.SubRepricing,
-		interest:  s.Interest,
-		repricing: repricing,
-		k:         0, //repricing
-		n:         0, //sub repricing
-		i:         0, //principal
-		m:         0, //sub interest
-		j:         0, //interest
+		interest:     s.Interest,
+		repricing:    repricing,
+		k:            0, //repricing
+		n:            0, //sub repricing
+		i:            0, //principal
+		m:            0, //sub interest
+		j:            0, //interest
 	}
 }
 
@@ -78,7 +78,6 @@ func (it *eventIter) Next() (event, bool) {
 			res, typeRes = cand, int(SubEvInterest)
 		}
 	}
-
 
 	if it.i < len(it.principal) {
 		cand := event{Date: it.principal[it.i].Date, Type: EvPrincipal, Value: it.principal[it.i].Value, IsClose: it.principal[it.i].IsClose}

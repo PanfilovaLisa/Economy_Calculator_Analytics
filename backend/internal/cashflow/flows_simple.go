@@ -25,7 +25,7 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
 	accruedSubInterestForInterest := 0.0 
 
-	var cfs []CashFlow
+	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd))
 
 	it := newEventIter(sched, deal.RateType)
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {

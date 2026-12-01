@@ -1,28 +1,28 @@
 package cashflow
 
 import (
-	"math"
-	"fmt"
-	"time"
 	"context"
+	"fmt"
+	"math"
+	"time"
 )
 
 type flowContext struct {
-	StartDate             time.Time
-	Remaining             float64
-	InitialRate           float64
-	DayConvention         string
-	AccruedInterest       float64
-	IsDeposit             bool
-	RateAt                func(time.Time) float64
-	schedules             schedules
-	hasSub                bool //true - если есть sub
-	SubInitialRate        float64
-	Indices               *indexSeries
-	SubIndices            *indexSeries
-	Behavior              BehaviorModel
-	Curve                 CurveProvider
-} 
+	StartDate       time.Time
+	Remaining       float64
+	InitialRate     float64
+	DayConvention   string
+	AccruedInterest float64
+	IsDeposit       bool
+	RateAt          func(time.Time) float64
+	schedules       Schedules
+	hasSub          bool //true - если есть sub
+	SubInitialRate  float64
+	Indices         *indexSeries
+	SubIndices      *indexSeries
+	Behavior        BehaviorModel
+	Curve           CurveProvider
+}
 
 func (ctx flowContext) Signed(x float64) float64 {
 	if ctx.IsDeposit {
@@ -33,11 +33,11 @@ func (ctx flowContext) Signed(x float64) float64 {
 
 func prepareContext(
 	reqCtx context.Context,
-	deal Deal, 
-	idxProvider IndexProvider, 
-	behaviorModel BehaviorModel, 
+	deal Deal,
+	idxProvider IndexProvider,
+	behaviorModel BehaviorModel,
 	curve CurveProvider,
-	) (flowContext, error) {
+) (flowContext, error) {
 	if deal.CurrentPrincipalAmt == 0 {
 		return flowContext{}, fmt.Errorf("zero current principal")
 	}
@@ -103,7 +103,7 @@ func prepareContext(
 		Behavior:      behaviorModel,
 		Curve:         curve,
 	}
-	
+
 	accruedInterest := 0.0
 	if deal.AccruedInterest != nil && ctx.Signed(*deal.AccruedInterest) > 0 {
 		accruedInterest = ctx.Signed(*deal.AccruedInterest)
@@ -127,7 +127,7 @@ func prepareContext(
 			initialRate = sched.Repricing[0].Value
 		}
 	case RateFixed:
-		if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1{
+		if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1 {
 			initialRate = sched.FixedSteps[0].Value
 		}
 	}
@@ -138,7 +138,7 @@ func prepareContext(
 		if deal.SubInterestRate != nil {
 			subInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
 		}
-		if deal.SubRateTypeCd == RateFloat{
+		if deal.SubRateTypeCd == RateFloat {
 			if len(sched.SubRepricing) > 0 && sched.SubRepricing[0].Value != -1 {
 				subInitialRate = sched.SubRepricing[0].Value
 			}

@@ -1,24 +1,24 @@
 package cashflow
 
 import (
-	"strings"
+	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
-	"fmt"
 )
 
 // из расписания тела делает расписание для процентов
-func principalToInterest(principal []scheduleItem) []scheduleItem {
+func principalToInterest(principal []ScheduleItem) []ScheduleItem {
 	if principal == nil {
 		return nil
 	}
 
-	var interest []scheduleItem
+	interest := make([]ScheduleItem, 0, len(principal))
 	prev := time.Time{}
 	for _, item := range principal {
 		if prev != item.Date {
-			interest = append(interest, scheduleItem{Date: item.Date, Value: 0})
+			interest = append(interest, ScheduleItem{Date: item.Date, Value: 0})
 			prev = item.Date
 		}
 	}
@@ -28,11 +28,11 @@ func principalToInterest(principal []scheduleItem) []scheduleItem {
 // парсит principal_payment: "2022-12-31,250000 2023-01-31,250000"
 // и парсит repricing_dttm_rate_schedule_fixed: "2022-08-31,0.09"
 // и сортирует
-func parseManualSchedule(s string) ([]scheduleItem, error) {
+func parseManualSchedule(s string) ([]ScheduleItem, error) {
 	if s == "" {
 		return nil, nil
 	}
-	var list []scheduleItem
+	var list []ScheduleItem
 	for _, tok := range strings.Fields(s) {
 		parts := strings.SplitN(tok, ",", 2)
 		if len(parts) != 2 {
@@ -46,7 +46,7 @@ func parseManualSchedule(s string) ([]scheduleItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("token %q: amount: %w", tok, err)
 		}
-		list = append(list, scheduleItem{Date: dt, Value: amt})
+		list = append(list, ScheduleItem{Date: dt, Value: amt})
 	}
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].Date.Before(list[j].Date)
@@ -56,17 +56,17 @@ func parseManualSchedule(s string) ([]scheduleItem, error) {
 
 // парсит interest_payment / repricing_dttm_schedule и сортирует
 // "2022-09-30 2022-10-31 2022-11-30".
-func parseManualDates(s string) ([]scheduleItem, error) {
+func parseManualDates(s string) ([]ScheduleItem, error) {
 	if s == "" {
 		return nil, nil
 	}
-	var list []scheduleItem
+	var list []ScheduleItem
 	for _, tok := range strings.Fields(s) {
 		dt, err := parseDate(tok)
 		if err != nil {
 			return nil, fmt.Errorf("token %q: date: %w", tok, err)
 		}
-		list = append(list, scheduleItem{Date: dt, Value: 0})
+		list = append(list, ScheduleItem{Date: dt, Value: 0})
 	}
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].Date.Before(list[j].Date)
@@ -96,4 +96,81 @@ func getAnchor(dayNum *int, start *time.Time) (int, bool) {
 		return start.Day(), true
 	}
 	return 0, false
+}
+
+type parsedPeriod struct {
+	Unit byte // 'D', 'M', 'Y', 'E' (ENDDATE) или 0 (пустой)
+	Step int
+}
+
+func parsePeriod(period string) (parsedPeriod, error) {
+	if period == "" {
+		return parsedPeriod{Unit: 0}, nil
+	}
+	if period == "ENDDATE" {
+		return parsedPeriod{Unit: 'E'}, nil
+	}
+	if len(period) < 2 {
+		return parsedPeriod{}, fmt.Errorf("unknown period %q", period)
+	}
+
+	unit := period[len(period)-1]
+	if unit != 'D' && unit != 'M' && unit != 'Y' {
+		return parsedPeriod{}, fmt.Errorf("unknown period %q", period)
+	}
+
+	n, err := strconv.Atoi(period[:len(period)-1])
+	if err != nil || n <= 0 {
+		return parsedPeriod{}, fmt.Errorf("unknown period %q", period)
+	}
+
+	return parsedPeriod{Unit: unit, Step: n}, nil
+}
+
+func (p parsedPeriod) periodsPerYear() float64 {
+	switch p.Unit {
+	case 'D':
+		return 365.0 / float64(p.Step)
+	case 'M':
+		return 12.0 / float64(p.Step)
+	case 'Y':
+		return 1.0 / float64(p.Step)
+	default:
+		return 0
+	}
+}
+
+func (p parsedPeriod) estimateCap(start, maturity time.Time) int {
+	if p.Unit == 0 || p.Unit == 'E' || !maturity.After(start) {
+		return 2
+	}
+	days := int(maturity.Sub(start).Hours() / 24)
+	if days <= 0 {
+		return 2
+	}
+
+	var periodDays int
+	switch p.Unit {
+	case 'D':
+		periodDays = p.Step
+	case 'M':
+		periodDays = p.Step * 30
+	case 'Y':
+		periodDays = p.Step * 365
+	}
+
+	capEst := days/periodDays + 3
+	if capEst < 4 {
+		return 4
+	}
+	return capEst
+}
+
+// оценивает примерное число элементов графика между start и maturity
+func estimateSchedulesCap(s Schedules, bm string) int {
+	lenScheds := len(s.Principal) + len(s.Interest) + len(s.Repricing) + len(s.FixedSteps) + len(s.SubInterest) + len(s.SubRepricing)
+	if (bm != "") {
+		lenScheds += len(s.Principal)
+	}
+	return lenScheds + 10
 }
