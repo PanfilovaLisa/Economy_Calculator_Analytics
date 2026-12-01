@@ -14,7 +14,7 @@ import (
 )
 
 var cashFlowHeaders = []string{
-	"deal_id", "currency", "discriminator", "behavior_model_cd", "rate_type",
+	"deal_id", "scenario", "currency", "discriminator", "behavior_model_cd", "rate_type",
 	"report_dttm", "payment_type", "days_to_payment", "time_bucket",
 	"start_dttm", "payment_dttm", "principal_amt", "interest_amt", "remaining_balance",
 	"prev_rate", "current_rate",
@@ -119,6 +119,7 @@ func (w *CSVWriter) Close() error {
 func cashFlowRecord(cf cashflow.CashFlow) []string {
 	return []string{
 		strconv.Itoa(cf.DealID),
+		cf.Scenario,
 		cf.Currency,
 		cf.Discriminator,
 		cf.BehaviorModelCd,

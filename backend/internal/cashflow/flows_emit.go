@@ -51,6 +51,7 @@ func emitPrincipal(
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.Curve.GetScenarioName(),
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -98,6 +99,7 @@ func emitInterest(
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.Curve.GetScenarioName(),
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -130,6 +132,7 @@ func emitRepricing(
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.Curve.GetScenarioName(),
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -162,6 +165,7 @@ func emitSubInterest(
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.Curve.GetScenarioName(),
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -194,6 +198,7 @@ func emitSubRepricing(
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.Curve.GetScenarioName(),
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,

@@ -90,6 +90,7 @@ type Deal struct {
 
 type CashFlow struct {
 	DealID     int       `json:"deal_id"`        // ID сделки (для join с Deal)
+	Scenario   string    `json:"scenario"`       // сценарий для float - может быть несколько cashflow под разные сценарии, для fixed только baseline
 	Currency   string    `json:"currency_cd"`    // валюта
 	Discriminator string `json:"discriminator"`  // тип сделки
 	BehaviorModelCd string `json:"behavior_model_cd"`
