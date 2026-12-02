@@ -28,14 +28,13 @@ func (p *Provider) RegisterFetcher(indicator string, f RateFetcher) {
 	p.fetchers[normalizeCode(indicator)] = f
 }
 
-func (p *Provider) GetSeries(ctx context.Context, indicator string, reportDate time.Time) ([]RatePoint, error) {
+func (p *Provider) GetSeries(ctx context.Context, indicator string, from, to time.Time) ([]RatePoint, error) {
 	code := normalizeCode(indicator)
 	fetcher, exists := p.fetchers[code]
 	if !exists {
 		return nil, fmt.Errorf("indices: unsupported indicator %q", indicator)
 	}
-	from := reportDate.AddDate(0, -3, 0)
-	return fetcher.Fetch(ctx, from, reportDate)
+	return fetcher.Fetch(ctx, from, to)
 }
 
 func normalizeCode(s string) string {

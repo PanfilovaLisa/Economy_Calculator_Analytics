@@ -2,6 +2,7 @@ package cashflow
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -31,12 +32,12 @@ func (s indexSeries) rateAt(t time.Time) (float64, bool) {
 	return s.Points[i-1].Rate, true
 }
 
-// интерфейс получения исторических индексов на дату отчёта
+// получает историю ставок на заданный интервал [from, to]
 type IndexProvider interface {
-	GetIndexSeries(ctx context.Context, indicator string, reportDate time.Time) (indexSeries, error)
+	GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error)
 }
 
-//связывает пакет internal/indices с интерфейсом IndexProvider
+// связывает пакет internal/indices с интерфейсом IndexProvider
 type IndexAdapter struct {
 	provider *indices.Provider
 }
@@ -47,8 +48,8 @@ func NewIndexAdapter() *IndexAdapter {
 	}
 }
 
-func (a *IndexAdapter) GetIndexSeries(ctx context.Context, indicator string, reportDate time.Time) (indexSeries, error) {
-	pts, err := a.provider.GetSeries(ctx, indicator, reportDate)
+func (a *IndexAdapter) GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error) {
+	pts, err := a.provider.GetSeries(ctx, indicator, from, to)
 	if err != nil {
 		return indexSeries{}, err
 	}
@@ -59,7 +60,8 @@ func (a *IndexAdapter) GetIndexSeries(ctx context.Context, indicator string, rep
 	return indexSeries{Points: out}, nil
 }
 
-// PortfolioIndexCache кэширует индексы только на время одного прогона ProcessPortfolio
+// кэширует индексы на время одного прогона ProcessPortfolio
+// и при необходимости докачивает более раннюю историю при встрече длинных сделок
 type PortfolioIndexCache struct {
 	base  IndexProvider
 	mu    sync.Mutex
@@ -67,9 +69,11 @@ type PortfolioIndexCache struct {
 }
 
 type cacheEntry struct {
-	done   chan struct{}
-	series indexSeries
-	err    error
+	done     chan struct{}
+	fromDate time.Time
+	mu       sync.Mutex
+	series   indexSeries
+	err      error
 }
 
 func NewPortfolioIndexCache(base IndexProvider) *PortfolioIndexCache {
@@ -79,22 +83,54 @@ func NewPortfolioIndexCache(base IndexProvider) *PortfolioIndexCache {
 	}
 }
 
-func (c *PortfolioIndexCache) GetIndexSeries(ctx context.Context, indicator string, reportDate time.Time) (indexSeries, error) {
-	key := indicator + ":" + reportDate.Format("2006-01-02")
+func (c *PortfolioIndexCache) GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error) {
+	// Базовое окно — 1 год назад от reportDate (to), или раньше, если первая сделка сразу длиннее
+	desiredFrom := to.AddDate(-1, 0, 0)
+	if from.Before(desiredFrom) {
+		desiredFrom = from.AddDate(0, -1, 0)
+	}
+
+	key := indicator + ":" + to.Format("2006-01-02")
 
 	c.mu.Lock()
 	entry, exists := c.items[key]
 	if !exists {
-		entry = &cacheEntry{done: make(chan struct{})}
+		entry = &cacheEntry{done: make(chan struct{}), fromDate: desiredFrom}
 		c.items[key] = entry
 		c.mu.Unlock()
 
-		entry.series, entry.err = c.base.GetIndexSeries(ctx, indicator, reportDate)
+		entry.series, entry.err = c.base.GetIndexSeries(ctx, indicator, desiredFrom, to)
 		close(entry.done)
-		return entry.series, entry.err
+	} else {
+		c.mu.Unlock()
+		<-entry.done
 	}
-	c.mu.Unlock()
 
-	<-entry.done
-	return entry.series, entry.err
+	if entry.err != nil {
+		return indexSeries{}, entry.err
+	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	// Если нужная дата левее закэшированного окна - докачиваем недостающий кусок
+	if from.Before(entry.fromDate) {
+		newFrom := from.AddDate(0, -1, 0)
+		fetchTo := entry.fromDate.AddDate(0, 0, -1)
+
+		olderSeries, err := c.base.GetIndexSeries(ctx, indicator, newFrom, fetchTo)
+		if err != nil {
+			return indexSeries{}, fmt.Errorf("extend index history %s [%s..%s]: %w",
+				indicator, newFrom.Format("2006-01-02"), fetchTo.Format("2006-01-02"), err)
+		}
+
+		merged := make([]indexPoint, 0, len(olderSeries.Points)+len(entry.series.Points))
+		merged = append(merged, olderSeries.Points...)
+		merged = append(merged, entry.series.Points...)
+
+		entry.series = indexSeries{Points: merged}
+		entry.fromDate = newFrom
+	}
+
+	return entry.series, nil
 }

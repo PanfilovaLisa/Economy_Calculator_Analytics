@@ -77,7 +77,7 @@ func prepareContext(
 		if idxProvider == nil {
 			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
 		}
-		series, err := idxProvider.GetIndexSeries(reqCtx, deal.BaseIndicator, deal.ReportDate)
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.BaseIndicator, deal.DealDate, deal.ReportDate)
 		if err != nil {
 			return flowContext{}, fmt.Errorf("float deal %d: load index %q: %w", deal.DealID, deal.BaseIndicator, err)
 		}
@@ -87,7 +87,7 @@ func prepareContext(
 		if idxProvider == nil {
 			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
 		}
-		series, err := idxProvider.GetIndexSeries(reqCtx, deal.SubFloatIndicator, deal.ReportDate)
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.SubFloatIndicator, deal.DealDate, deal.ReportDate)
 		if err != nil {
 			return flowContext{}, fmt.Errorf("float deal %d: load sub index %q: %w", deal.DealID, deal.SubFloatIndicator, err)
 		}
@@ -154,7 +154,7 @@ func prepareContext(
 		scenarioName = curve.GetScenarioName()
 	}
 	ctx.ScenarioName = scenarioName
-	
+
 	return ctx, nil
 }
 
