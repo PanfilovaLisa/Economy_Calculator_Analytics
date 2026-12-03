@@ -314,11 +314,20 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 		}
 
 		for i := range dates {
+			if deal.BaseIndicatorRate != nil {
+				if !dates[i].Date.After(deal.ReportDate) && (len(dates) == 1 || (i != len(dates)-1 && dates[i+1].Date.After(deal.ReportDate))) {
+					dates[i].Value = 0
+					raw := deal.InterestRate + *deal.BaseIndicatorRate
+					dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+					continue
+				}
+			}
 			if i == 0 && dates[i].Value == -1 {
 				continue
 			}
+
 			endDt := nextRepricingEndDate(dates, i, "", 0, deal.MaturityDate)
-			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, deal, ctx, ctx.Indices)
+			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, ctx.IndicatorLag, deal.ReportDate, ctx, ctx.Indices)
 			if err != nil {
 				return nil, "", fmt.Errorf("float_repricing: %w", err)
 			}
@@ -337,19 +346,25 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 		if err != nil {
 			return nil, "", fmt.Errorf("float_repricing: %w", err)
 		}
-		dates[0].Value = 0
 
 		if len(dates) > 1 && dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
 			dates = dates[:len(dates)-1]
 		}
 
+		dates[0].Value = 0
+
 		//дальше ищем в cbkey ставки которые актуальны на дату и заполняем value
 		for i := range dates {
-			if i == 0 && dates[i].Value == -1 {
-				continue
+			if deal.BaseIndicatorRate != nil {
+				if !dates[i].Date.After(deal.ReportDate) && (len(dates) == 1 || (i != len(dates)-1 && dates[i+1].Date.After(deal.ReportDate))) {
+					dates[i].Value = 0
+					raw := deal.InterestRate + *deal.BaseIndicatorRate
+					dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+					continue
+				}
 			}
 			endDt := nextRepricingEndDate(dates, i, deal.RepricingRulePeriod, anchorDay, deal.MaturityDate)
-			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, deal, ctx, ctx.Indices)
+			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, ctx.IndicatorLag, deal.ReportDate, ctx, ctx.Indices)
 			if err != nil {
 				return nil, "", fmt.Errorf("float_repricing: %w", err)
 			}
@@ -363,8 +378,13 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 	//ничего не задано или enddate, делаем чтобы репрайсинг менялся только в дату начала
 	dates := []ScheduleItem{{start, 0, false}}
 
+	if deal.BaseIndicatorRate != nil {
+		raw := deal.InterestRate + *deal.BaseIndicatorRate
+		dates[0].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+		return dates, "", nil
+	}
 	endDt := deal.MaturityDate
-	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, deal, ctx, ctx.Indices)
+	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, ctx.IndicatorLag, deal.ReportDate, ctx, ctx.Indices)
 	if err != nil {
 		return nil, "", fmt.Errorf("float_repricing: %w", err)
 	}
@@ -406,7 +426,10 @@ func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sche
 		if err != nil {
 			return nil, "", fmt.Errorf("float_repricing: %w", err)
 		}
-		dates[0].Value = 0
+		
+		if ctx.SubRepricingFirstEventFlg {
+			dates[0].Value = 0
+		}
 
 		coefIdx := 1.0
 		if deal.SubCoeffIndex != nil {
@@ -422,7 +445,7 @@ func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sche
 				continue
 			}
 			endDt := nextRepricingEndDate(dates, i, deal.SubRepricingRulePeriodCd, anchorDay, deal.MaturityDate)
-			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, deal, ctx, ctx.SubIndices)
+			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, ctx.SubIndicatorLag, deal.ReportDate, ctx, ctx.SubIndices)
 			if err != nil {
 				return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
 			}
@@ -441,7 +464,7 @@ func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sche
 	}
 
 	endDt := deal.MaturityDate
-	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, deal, ctx, ctx.SubIndices)
+	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, ctx.SubIndicatorLag, deal.ReportDate, ctx, ctx.SubIndices)
 	if err != nil {
 		return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
 	}

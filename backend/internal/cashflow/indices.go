@@ -84,8 +84,8 @@ func NewPortfolioIndexCache(base IndexProvider) *PortfolioIndexCache {
 }
 
 func (c *PortfolioIndexCache) GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error) {
-	// Базовое окно — 1 год назад от reportDate (to), или раньше, если первая сделка сразу длиннее
-	desiredFrom := to.AddDate(-1, 0, 0)
+	// изначально 5 года назад от reportDate (to), или раньше, если первая сделка сразу длиннее
+	desiredFrom := to.AddDate(-5, 0, 0)
 	if from.Before(desiredFrom) {
 		desiredFrom = from.AddDate(0, -1, 0)
 	}

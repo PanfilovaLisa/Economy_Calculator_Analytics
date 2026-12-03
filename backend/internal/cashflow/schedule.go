@@ -76,12 +76,15 @@ func nextDate(cur time.Time, p parsedPeriod, anchorDay int) time.Time {
 }
 
 // прибавление месяцев с клампингом дня (31 в феврале => 28/29)
-// months >= 0
 func addMonths(t time.Time, months int) time.Time {
 	year, month, day := t.Date()
-	newMonth := month + time.Month(months) //type Month int - от 1 до 12
-	newYear := year + (int(newMonth)-1)/12
-	nm := (int(newMonth)-1)%12 + 1
+	totalMonths := year*12 + int(month-1) + months
+	newYear := totalMonths / 12
+	nm := totalMonths%12 + 1
+	if totalMonths < 0 && totalMonths%12 != 0 {
+		newYear--
+		nm += 12
+	}
 	lastDay := time.Date(newYear, time.Month(nm)+1, 0, 0, 0, 0, 0, t.Location()).Day()
 	if day > lastDay {
 		day = lastDay
@@ -115,29 +118,33 @@ func nextRepricingEndDate(dates []ScheduleItem, idx int, period string, anchorDa
 func resolveFloatIndexRate(
 	repricingDate time.Time,
 	endDate time.Time,
-	deal Deal,
+	lag parsedLag,
+	reportDate time.Time,
 	ctx flowContext,
 	series *indexSeries,
 ) (float64, error) {
-	if !repricingDate.After(deal.ReportDate) {
+	fixingStart := lag.Apply(repricingDate)
+	fixingEnd := lag.Apply(endDate)
+	
+	if !fixingStart.After(reportDate) {
 		if series == nil {
-			return 0, fmt.Errorf("historical index series is nil for date %s", repricingDate.Format("2006-01-02"))
+			return 0, fmt.Errorf("historical index series is nil for date %s", fixingStart.Format("2006-01-02"))
 		}
-		rate, ok := series.rateAt(repricingDate)
+		rate, ok := series.rateAt(fixingStart)
 		if !ok {
-			return 0, fmt.Errorf("historical index rate not found for date %s", repricingDate.Format("2006-01-02"))
+			return 0, fmt.Errorf("historical index rate not found for date %s", fixingStart.Format("2006-01-02"))
 		}
 		return rate, nil
 	}
 
 	if ctx.Curve == nil {
-		return 0, fmt.Errorf("curve is nil: required for future repricing on %s", repricingDate.Format("2006-01-02"))
+		return 0, fmt.Errorf("curve is nil: required for future repricing on %s", fixingStart.Format("2006-01-02"))
 	}
 
-	fwd, ok := forwardRateFromCurve(ctx.Curve, deal.ReportDate, repricingDate, endDate, ctx.DayConvention)
+	fwd, ok := forwardRateFromCurve(ctx.Curve, reportDate, fixingStart, fixingEnd, ctx.DayConvention)
 	if !ok {
 		return 0, fmt.Errorf("failed to calculate forward rate for [%s .. %s]",
-			repricingDate.Format("2006-01-02"), endDate.Format("2006-01-02"))
+			fixingStart.Format("2006-01-02"), fixingEnd.Format("2006-01-02"))
 	}
 
 	return fwd, nil

@@ -174,3 +174,61 @@ func estimateSchedulesCap(s Schedules, bm string) int {
 	}
 	return lenScheds + 10
 }
+
+type parsedLag struct {
+	IsNegative bool
+	Unit byte 
+	Step int
+}
+
+func (l parsedLag) Signed(s int) int {
+	if l.IsNegative {
+		return -s
+	}
+	return s
+}
+
+func (l parsedLag) Apply(t time.Time) time.Time {
+	if l.Unit == 0 || l.Step == 0 {
+		return t
+	}
+	step := l.Signed(l.Step)
+	switch l.Unit {
+	case 'D':
+		return t.AddDate(0, 0, step)
+	case 'M':
+		return addMonths(t, step)
+	case 'Y':
+		return addYears(t, step)
+	default:
+		return t
+	}
+}
+
+func parseLag(lag string) (parsedLag, error) {
+	if lag == "" {
+		return parsedLag{Unit: 0}, nil
+	}
+	if len(lag) < 2 {
+		return parsedLag{}, fmt.Errorf("unknown lag %q", lag)
+	}
+
+	unit := lag[len(lag)-1]
+	if unit != 'D' && unit != 'M' && unit != 'Y' {
+		return parsedLag{}, fmt.Errorf("unknown lag %q", lag)
+	}
+
+	n, err := strconv.Atoi(lag[:len(lag)-1])
+	if err != nil {
+		return parsedLag{}, fmt.Errorf("unknown lag %q", lag)
+	}
+
+	if n == 0 {
+		return parsedLag{Unit: 0}, nil
+	}
+	if n < 0 {
+		return parsedLag{IsNegative: true, Unit: unit, Step: n * (-1)}, nil
+	}
+
+	return parsedLag{IsNegative: false, Unit: unit, Step: n}, nil
+}

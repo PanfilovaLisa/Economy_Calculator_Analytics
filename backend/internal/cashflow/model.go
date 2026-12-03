@@ -106,7 +106,6 @@ type CashFlow struct {
 	InterestAmount   float64 `json:"interest_amt"`     // сумма процентов (со знаком)
 	RemainingBalance float64 `json:"remaining_balance"` // остаток на момент события (для interest — до тела, для principal — после), со знаком
 
-	//оставляю эти поля только для repricing, но впринцепе можно записывать туда просто текущую ставку
 	PrevRate    float64     `json:"prev_rate"`    //поля для repricing, предыдущая ставка 
 	CurrentRate float64     `json:"current_rate"` // новая ставка, верная для всех платежей выше до следующего репрайсинга
 

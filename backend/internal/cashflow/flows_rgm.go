@@ -78,7 +78,7 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			accruedInterestForInterest = 0
 
 		case SubEvRepricing:
-			if ev.Value == -1 {
+			if ev.Value == -1 && it.n == 1 {
 				fromSubRepricing = ev.Date
 				break 
 			}

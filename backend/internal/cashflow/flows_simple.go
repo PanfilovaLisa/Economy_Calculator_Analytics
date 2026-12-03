@@ -31,7 +31,7 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {
 		switch ev.Type {
 		case EvRepricing:
-			if ev.Value == -1 {
+			if ev.Value == -1 && it.k == 1 {
 				fromRepricing = ev.Date
 				break 
 			}
@@ -75,7 +75,7 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			accruedInterestForInterest = 0
 
 		case SubEvRepricing:
-			if ev.Value == -1 {
+			if ev.Value == -1 && it.n == 1 {
 				fromSubRepricing = ev.Date
 				break 
 			}

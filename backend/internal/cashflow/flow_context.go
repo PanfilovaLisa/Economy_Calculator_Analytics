@@ -16,13 +16,16 @@ type flowContext struct {
 	IsDeposit       bool
 	RateAt          func(time.Time) float64
 	schedules       Schedules
-	hasSub          bool //true - если есть sub
+	hasSub          bool
 	SubInitialRate  float64
 	Indices         *indexSeries
 	SubIndices      *indexSeries
 	Behavior        BehaviorModel
 	Curve           CurveProvider
 	ScenarioName    string
+	IndicatorLag    parsedLag
+	SubRepricingFirstEventFlg bool
+	SubIndicatorLag  parsedLag
 }
 
 func (ctx flowContext) Signed(x float64) float64 {
@@ -71,13 +74,36 @@ func prepareContext(
 	}
 	conv := normalizeDayConvention(deal.DayConvention)
 
+	lag, err := parseLag(deal.IndicatorLagCd)
+	if err != nil {
+		return flowContext{}, err
+	}
+
+	subLag, err := parseLag(deal.SubIndicatorLagCd)
+	if err != nil {
+		return flowContext{}, err
+	}
+
+	subRepricingFirstEventFlg := false
+	if deal.SubRepricingFirstEventFlg != nil {
+		if *deal.SubRepricingFirstEventFlg == 1 { 
+			subRepricingFirstEventFlg = true 
+		} else if *deal.SubRepricingFirstEventFlg != 0 {
+			return flowContext{}, fmt.Errorf("unknown SubRepricingFirstEventFlg")
+		}
+	}
+
 	var rateSeries *indexSeries
 	var subRateSeries *indexSeries
 	if deal.RateType == RateFloat && deal.BaseIndicator != "" {
 		if idxProvider == nil {
 			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
 		}
-		series, err := idxProvider.GetIndexSeries(reqCtx, deal.BaseIndicator, deal.DealDate, deal.ReportDate)
+		histFrom := deal.DealDate
+		if lag.IsNegative {
+			histFrom = lag.Apply(histFrom)
+		}
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.BaseIndicator, histFrom, deal.ReportDate)
 		if err != nil {
 			return flowContext{}, fmt.Errorf("float deal %d: load index %q: %w", deal.DealID, deal.BaseIndicator, err)
 		}
@@ -87,7 +113,11 @@ func prepareContext(
 		if idxProvider == nil {
 			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
 		}
-		series, err := idxProvider.GetIndexSeries(reqCtx, deal.SubFloatIndicator, deal.DealDate, deal.ReportDate)
+		histFrom := deal.DealDate
+		if subLag.IsNegative {
+			histFrom = subLag.Apply(histFrom)
+		}
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.SubFloatIndicator, histFrom, deal.ReportDate)
 		if err != nil {
 			return flowContext{}, fmt.Errorf("float deal %d: load sub index %q: %w", deal.DealID, deal.SubFloatIndicator, err)
 		}
@@ -103,6 +133,9 @@ func prepareContext(
 		SubIndices:    subRateSeries,
 		Behavior:      behaviorModel,
 		Curve:         curve,
+		IndicatorLag: lag,
+		SubRepricingFirstEventFlg: subRepricingFirstEventFlg,
+		SubIndicatorLag: subLag,
 	}
 
 	accruedInterest := 0.0
