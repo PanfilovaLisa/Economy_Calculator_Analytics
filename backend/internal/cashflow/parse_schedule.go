@@ -25,6 +25,21 @@ func principalToInterest(principal []ScheduleItem) []ScheduleItem {
 	return interest
 }
 
+func nextField(s string) (field, rest string, ok bool) {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	if i >= len(s) {
+		return "", "", false
+	}
+	j := i
+	for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' && s[j] != '\r' {
+		j++
+	}
+	return s[i:j], s[j:], true
+}
+
 // парсит principal_payment: "2022-12-31,250000 2023-01-31,250000"
 // и парсит repricing_dttm_rate_schedule_fixed: "2022-08-31,0.09"
 // и сортирует
@@ -32,21 +47,31 @@ func parseManualSchedule(s string) ([]ScheduleItem, error) {
 	if s == "" {
 		return nil, nil
 	}
-	var list []ScheduleItem
-	for _, tok := range strings.Fields(s) {
-		parts := strings.SplitN(tok, ",", 2)
-		if len(parts) != 2 {
+	list := make([]ScheduleItem, 0, len(s)/16+1)
+	rest := s
+	for {
+		var tok string
+		var ok bool
+		tok, rest, ok = nextField(rest)
+		if !ok {
+			break
+		}
+		dateStr, amtStr, found := strings.Cut(tok, ",")
+		if !found {
 			return nil, fmt.Errorf("token %q: expected 'date,amount'", tok)
 		}
-		dt, err := parseDate(strings.TrimSpace(parts[0]))
+		dt, err := parseDate(strings.TrimSpace(dateStr))
 		if err != nil {
 			return nil, fmt.Errorf("token %q: date: %w", tok, err)
 		}
-		amt, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		amt, err := strconv.ParseFloat(strings.TrimSpace(amtStr), 64)
 		if err != nil {
 			return nil, fmt.Errorf("token %q: amount: %w", tok, err)
 		}
 		list = append(list, ScheduleItem{Date: dt, Value: amt})
+	}
+	if len(list) == 0 {
+		return nil, nil
 	}
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].Date.Before(list[j].Date)
@@ -60,13 +85,23 @@ func parseManualDates(s string) ([]ScheduleItem, error) {
 	if s == "" {
 		return nil, nil
 	}
-	var list []ScheduleItem
-	for _, tok := range strings.Fields(s) {
+	list := make([]ScheduleItem, 0, len(s)/10+1)
+	rest := s
+	for {
+		var tok string
+		var ok bool
+		tok, rest, ok = nextField(rest)
+		if !ok {
+			break
+		}
 		dt, err := parseDate(tok)
 		if err != nil {
 			return nil, fmt.Errorf("token %q: date: %w", tok, err)
 		}
 		list = append(list, ScheduleItem{Date: dt, Value: 0})
+	}
+	if len(list) == 0 {
+		return nil, nil
 	}
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].Date.Before(list[j].Date)

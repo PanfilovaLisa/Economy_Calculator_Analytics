@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"analytics/configs"
 
@@ -17,10 +18,10 @@ type CurveSet map[string]CurveProvider
 type FlowHandler func(deal Deal, flowsByScenario map[string][]CashFlow) error
 
 type CashFlowService struct {
-	Config  *configs.Config
+	Config        *configs.Config
 	IndexProvider IndexProvider
-	Behavior BehaviorModel
-	Workers int
+	Behavior      BehaviorModel
+	Workers       int
 }
 
 func NewCashFlowService(conf *configs.Config) *CashFlowService {
@@ -29,10 +30,10 @@ func NewCashFlowService(conf *configs.Config) *CashFlowService {
 		workers = conf.Server.Workers
 	}
 	return &CashFlowService{
-		Config:  conf,
+		Config:        conf,
 		IndexProvider: NewIndexAdapter(),
-		Behavior: NewDefaultConstantBehaviorModel(),
-		Workers: workers,
+		Behavior:      NewDefaultConstantBehaviorModel(),
+		Workers:       workers,
 	}
 }
 
@@ -79,107 +80,67 @@ type Result struct {
 	TotalPV   float64
 }
 
-//проверяет зависит ли сделка от сценариев. Зависят если: есть float
+// проверяет, зависит ли сделка от сценариев. Зависит, если есть float
 func isScenarioDependent(deal Deal) bool {
-	if deal.RateType == RateFloat || deal.SubRateTypeCd == RateFloat {
-		return true
-	}
-	// если поменяется реализация prepayment с использованием curve, то нужно добавить сюда
-	return false
+	return deal.RateType == RateFloat || deal.SubRateTypeCd == RateFloat
 }
 
 func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, curves CurveSet, onFlows FlowHandler) (Stats, error) {
 	var (
-		mu    sync.Mutex
-		stats Stats
+		loadedCount atomic.Int64
+		mu          sync.Mutex
+		stats       Stats
 	)
 
 	reqIdxCache := NewPortfolioIndexCache(s.IndexProvider)
 
-	dealsCh := make(chan Deal, s.Workers*2)
+	dealsCh := make(chan Deal, s.Workers*16)
 	g, gctx := errgroup.WithContext(ctx)
 
 	// Producer
 	g.Go(func() error {
 		defer close(dealsCh)
 		rowErrs, err := StreamDeals(gctx, file, dealsCh, 1000)
-		mu.Lock()
-		stats.RowErrors = len(rowErrs)
 		if len(rowErrs) > 0 {
+			mu.Lock()
+			stats.RowErrors = len(rowErrs)
 			stats.FirstRowError = rowErrs[0].Error()
+			mu.Unlock()
 		}
-		mu.Unlock()
 		return err
 	})
 
 	// Workers
 	for i := 0; i < s.Workers; i++ {
 		g.Go(func() error {
+			var localErrors []*DealError
+
+			defer func() {
+				if len(localErrors) > 0 {
+					mu.Lock()
+					stats.DealErrors = append(stats.DealErrors, localErrors...)
+					mu.Unlock()
+				}
+			}()
+
 			for d := range dealsCh {
-				mu.Lock()
-				stats.Loaded++
-				mu.Unlock()
+				loadedCount.Add(1)
 
-				flowsByScenario := make(map[string][]CashFlow, len(curves))
-
-				if len(curves) == 0 {
-					flows, err := s.GenerateCashFlows(gctx, d, nil, reqIdxCache)
-					if err != nil {
-						var de *DealError
-						if errors.As(err, &de) {
-							mu.Lock()
-							stats.DealErrors = append(stats.DealErrors, de)
-							mu.Unlock()
-							continue
-						}
-						return err
+				flowsByScenario, err := s.calcDealScenarios(gctx, d, curves, reqIdxCache)
+				if err != nil {
+					var de *DealError
+					if errors.As(err, &de) {
+						localErrors = append(localErrors, de)
+						continue
 					}
-					flowsByScenario["Baseline"] = flows
-				} else if !isScenarioDependent(d) {
-					baseCurve := curves["Baseline"]
-					flows, err := s.GenerateCashFlows(gctx, d, baseCurve, reqIdxCache)
-					if err != nil {
-						var de *DealError
-						if errors.As(err, &de) {
-							mu.Lock()
-							stats.DealErrors = append(stats.DealErrors, de)
-							mu.Unlock()
-							continue
-						}
-						return err
-					}
-					for scenName := range curves {
-						flowsByScenario[scenName] = flows
-					}
-				} else {
-					var dealErr error
-					for scenName, curve := range curves {
-						flows, err := s.GenerateCashFlows(gctx, d, curve, reqIdxCache)
-						if err != nil {
-							dealErr = err
-							break
-						}
-						flowsByScenario[scenName] = flows
-					}
-					if dealErr != nil {
-						var de *DealError
-						if errors.As(dealErr, &de) {
-							mu.Lock()
-							stats.DealErrors = append(stats.DealErrors, de)
-							mu.Unlock()
-							continue
-						}
-						return dealErr
-					}
+					return err
 				}
 
 				if onFlows != nil {
 					if err := onFlows(d, flowsByScenario); err != nil {
 						var de *DealError
 						if errors.As(err, &de) {
-							mu.Lock()
-							stats.DealErrors = append(stats.DealErrors, de)
-							mu.Unlock()
+							localErrors = append(localErrors, de)
 							continue
 						}
 						return fmt.Errorf("deal %d handler failed: %w", d.DealID, err)
@@ -190,9 +151,50 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 		})
 	}
 
-	if err := g.Wait(); err != nil {
-		return stats, err
+	err := g.Wait()
+	stats.Loaded = int(loadedCount.Load())
+	return stats, err
+}
+
+func (s *CashFlowService) calcDealScenarios(
+	ctx context.Context,
+	d Deal,
+	curves CurveSet,
+	idxProvider IndexProvider,
+) (map[string][]CashFlow, error) {
+	if len(curves) == 0 {
+		flows, err := s.GenerateCashFlows(ctx, d, nil, idxProvider)
+		if err != nil {
+			return nil, err
+		}
+		return map[string][]CashFlow{"Baseline": flows}, nil
 	}
 
-	return stats, nil
+	flowsByScenario := make(map[string][]CashFlow, len(curves))
+
+	if !isScenarioDependent(d) {
+		scenName := "Baseline"
+		baseCurve := curves[scenName]
+		if baseCurve == nil {
+			for name, c := range curves {
+				scenName = name
+				baseCurve = c
+				break
+			}
+		}
+		flows, err := s.GenerateCashFlows(ctx, d, baseCurve, idxProvider)
+		if err != nil {
+			return nil, err
+		}
+		return map[string][]CashFlow{scenName: flows}, nil
+	}
+
+	for scenName, curve := range curves {
+		flows, err := s.GenerateCashFlows(ctx, d, curve, idxProvider)
+		if err != nil {
+			return nil, err
+		}
+		flowsByScenario[scenName] = flows
+	}
+	return flowsByScenario, nil
 }
