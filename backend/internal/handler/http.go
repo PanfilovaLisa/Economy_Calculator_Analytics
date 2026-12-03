@@ -144,6 +144,8 @@ var errTooManyCashflowDeals = errors.New("too many deals for include_cashflow=tr
 
 func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		handlerStart := time.Now()
+
 		ct := r.Header.Get("Content-Type")
 		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "multipart/form-data") {
 			response.Json(w, map[string]string{"error": "unsupported Content-Type: expected multipart/form-data"}, http.StatusUnsupportedMediaType)
@@ -170,6 +172,11 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			return
 		}
 		defer file.Close()
+
+		if fh.Size > h.maxUpload {
+			response.Json(w, map[string]string{"error": "file too large"}, http.StatusRequestEntityTooLarge)
+			return
+		}
 
 		includeCashflow := strings.EqualFold(r.FormValue("include_cashflow"), "true")
 		includeBuckets := strings.EqualFold(r.FormValue("include_buckets"), "true")
@@ -286,6 +293,10 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			"curve_date", curveDateStr,
 			"ok", len(results),
 			"errors", len(errDTOs),
+			"parse_time", stats.TimeParseCSV,
+			"cf_time", stats.TimeGenerateCF,
+			"val_time", stats.TimeValuation,
+			"total_time", time.Since(handlerStart),
 		)
 
 		response.Json(w, calcResponse{

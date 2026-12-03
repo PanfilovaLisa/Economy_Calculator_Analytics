@@ -32,6 +32,10 @@ type MockFlow struct {
 	Amount   float64
 }
 
+func (f *MockFlow) GetDaysToPayment() int {
+	return int(f.PayDate.Sub(f.Report).Hours() / 24)
+}
+
 func (f *MockFlow) GetDealID() int             { return f.DealID }
 func (f *MockFlow) GetPaymentDate() time.Time  { return f.PayDate }
 func (f *MockFlow) GetPaymentAmount() float64  { return f.Amount }
@@ -55,7 +59,7 @@ func TestValuationEngine(t *testing.T) {
 		Amount:  100,
 	}
 
-	pv1, err := engine.CalculatePV([]Flow{flow1}, curve)
+	pv1, err := CalculatePV(engine, []Flow{flow1}, curve)
 	if err != nil {
 		t.Fatalf("CalculatePV failed: %v", err)
 	}
@@ -78,7 +82,7 @@ func TestExcelCompliance(t *testing.T) {
 		PayDate: reportDate.AddDate(0, 0, 319),
 		Amount:  100,
 	}
-	pv1y, _ := engine.CalculatePV([]Flow{flow1y}, curve)
+	pv1y, _ := CalculatePV(engine, []Flow{flow1y}, curve)
 	if math.Abs(pv1y - 89.4218) > 0.05 {
 		t.Errorf("1y mismatch: expected 89.4218, got %.4f", pv1y)
 	}
@@ -88,7 +92,7 @@ func TestExcelCompliance(t *testing.T) {
 		PayDate: reportDate.AddDate(0, 0, 638),
 		Amount:  100,
 	}
-	pv2y, _ := engine.CalculatePV([]Flow{flow2y}, curve)
+	pv2y, _ := CalculatePV(engine, []Flow{flow2y}, curve)
 	if math.Abs(pv2y - 78.9627) > 0.05 {
 		t.Errorf("2y mismatch: expected 78.9627, got %.4f", pv2y)
 	}

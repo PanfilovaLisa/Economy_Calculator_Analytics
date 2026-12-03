@@ -27,9 +27,9 @@ func main() {
 		Addr:              conf.Server.Addr,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       5 * time.Minute,
-		WriteTimeout:      10 * time.Minute,
-		IdleTimeout:       2 * time.Minute,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      1600 * time.Second,
+		IdleTimeout:       1600 * time.Second,
 	}
 
 	log.Printf("Сервер запущен на %s (workers=%d, curve_url=%q)",

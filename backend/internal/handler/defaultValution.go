@@ -8,6 +8,7 @@ import (
 	"analytics/internal/valuation"
 )
 
+//весь этот файл нужно убрать и подключить valution
 func buildFallbackTestCurves() cashflow.CurveSet {
 	return cashflow.CurveSet{
 		"Baseline":      &valuation.FlatCurve{AnnualRate: 0.15, Scenario: "Baseline"},

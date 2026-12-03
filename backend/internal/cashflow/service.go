@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"sync/atomic"
+	"sync/atomic" 
 	"time"
 
 	"analytics/configs"
@@ -35,7 +35,7 @@ type CashFlowService struct {
 }
 
 func NewCashFlowService(conf *configs.Config) *CashFlowService {
-	workers := 4
+	workers := 6
 	if conf != nil && conf.Server.Workers > 0 {
 		workers = conf.Server.Workers
 	}
@@ -63,12 +63,19 @@ func runDiscriminator(deal Deal, dctx flowContext) ([]CashFlow, error) {
 	}
 }
 
+// Stats собирает статистику обработки портфеля
 type Stats struct {
 	Loaded        int
 	ReportDate    time.Time
 	DealErrors    []*DealError
 	RowErrors     int
 	FirstRowError string
+
+	// Тайминги для профилирования
+	TimeParseCSV         time.Duration
+	TimeGenerateCF       time.Duration
+	TimeValuation        time.Duration
+	TimeProcessPortfolio time.Duration
 }
 
 type Result struct {
@@ -80,17 +87,19 @@ type Result struct {
 func isScenarioDependent(deal Deal) bool {
 	return deal.RateType == RateFloat || deal.SubRateTypeCd == RateFloat
 }
-
 func (s *CashFlowService) ProcessPortfolio(
 	ctx context.Context,
 	file io.Reader,
 	loadCurves CurveLoader,
 	onFlows FlowHandler,
 ) (Stats, error) {
+	startAll := time.Now()
 	var (
-		loadedCount atomic.Int64
-		mu          sync.Mutex
-		stats       Stats
+		loadedCount    atomic.Int64
+		timeGenerateCF atomic.Int64
+		timeValuation  atomic.Int64
+		mu             sync.Mutex
+		stats          Stats
 
 		batchMu sync.RWMutex
 		batch   CurveBatch
@@ -102,8 +111,14 @@ func (s *CashFlowService) ProcessPortfolio(
 	dealsCh := make(chan Deal, s.Workers*16)
 	g, gctx := errgroup.WithContext(ctx)
 
-	//Reader
 	g.Go(func() error {
+		startParse := time.Now()
+		defer func() {
+			mu.Lock()
+			stats.TimeParseCSV = time.Since(startParse)
+			mu.Unlock()
+		}()
+
 		defer close(rawCh)
 		rowErrs, err := StreamDeals(gctx, file, rawCh, 1000)
 		if len(rowErrs) > 0 {
@@ -115,7 +130,6 @@ func (s *CashFlowService) ProcessPortfolio(
 		return err
 	})
 
-	//проверяет единый report_dttm и 1 раз загружает кривые по первой сделке
 	g.Go(func() error {
 		defer close(dealsCh)
 
@@ -162,7 +176,6 @@ func (s *CashFlowService) ProcessPortfolio(
 		return nil
 	})
 
-	//Workers
 	for i := 0; i < s.Workers; i++ {
 		g.Go(func() error {
 			var localErrors []*DealError
@@ -182,7 +195,10 @@ func (s *CashFlowService) ProcessPortfolio(
 				curBatch := batch
 				batchMu.RUnlock()
 
+				startGen := time.Now()
 				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curBatch.Curves, reqIdxCache)
+				timeGenerateCF.Add(int64(time.Since(startGen)))
+
 				if err != nil {
 					var de *DealError
 					if errors.As(err, &de) {
@@ -193,7 +209,11 @@ func (s *CashFlowService) ProcessPortfolio(
 				}
 
 				if onFlows != nil {
-					if err := onFlows(d, curBatch, flowsByScenario); err != nil {
+					startVal := time.Now()
+					err := onFlows(d, curBatch, flowsByScenario)
+					timeValuation.Add(int64(time.Since(startVal)))
+
+					if err != nil {
 						var de *DealError
 						if errors.As(err, &de) {
 							localErrors = append(localErrors, de)
@@ -209,8 +229,12 @@ func (s *CashFlowService) ProcessPortfolio(
 
 	err := g.Wait()
 	stats.Loaded = int(loadedCount.Load())
+	stats.TimeGenerateCF = time.Duration(timeGenerateCF.Load())
+	stats.TimeValuation = time.Duration(timeValuation.Load())
+	stats.TimeProcessPortfolio = time.Since(startAll)
 	return stats, err
 }
+
 
 func (s *CashFlowService) cashflowDealScenarios(
 	ctx context.Context,
