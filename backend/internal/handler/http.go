@@ -1,68 +1,155 @@
 package handler
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"analytics/configs"
 	"analytics/internal/cashflow"
+	"analytics/internal/csv"
+	"analytics/internal/curve"
 	"analytics/internal/valuation"
 	"analytics/pkg/response"
 )
 
+const (
+	baselineScenario = "Baseline"
+	maxCashflowDeals = 100
+)
+
+var stressScenarios = []string{
+	"Parallel_Up",
+	"Parallel_Down",
+	"Short_Up",
+	"Short_Down",
+	"Steepener",
+	"Flattener",
+}
+
+type DealValuationResult struct {
+	NPV          map[string]float64
+	NPVByBucket  map[string]map[string]float64
+	DNPV         map[string]float64
+	DNPVByBucket map[string]map[string]float64
+	EC           float64
+}
+
+type ValuationProvider interface {
+	EvaluateDeal(
+		deal cashflow.Deal,
+		flowsByScenario map[string][]cashflow.CashFlow,
+		curves cashflow.CurveSet,
+		includeBuckets bool,
+	) (DealValuationResult, error)
+}
+
 type CashFlowHandlerDeps struct {
-	CashFlowService *cashflow.CashFlowService
-	ValuationEngine *valuation.Engine
-	Config          *configs.Config
-	Logger          *slog.Logger
+	CashFlowService   *cashflow.CashFlowService
+	ValuationEngine   *valuation.Engine
+	ValuationProvider ValuationProvider
+	Config            *configs.Config
+	Logger            *slog.Logger
+	CurveServiceURL   string // URL сервиса Yield Curves
 }
 
 type CashFlowHandler struct {
-	svc       *cashflow.CashFlowService
-	valEngine *valuation.Engine
-	conf      *configs.Config
-	log       *slog.Logger
-	maxUpload int64
+	svc             *cashflow.CashFlowService
+	valProv         ValuationProvider
+	conf            *configs.Config
+	log             *slog.Logger
+	maxUpload       int64
+	curveServiceURL string
 }
 
-func NewCashFlowHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
+func NewCalcHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 	logger := deps.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
 
+	valProv := deps.ValuationProvider
+	if valProv == nil {
+		valProv = &defaultValuationStub{}
+	}
+
+	curveURL := deps.CurveServiceURL
+	if curveURL == "" && deps.Config != nil {
+		curveURL = deps.Config.Curve.ServiceURL
+	}
+
 	h := &CashFlowHandler{
-		svc:       deps.CashFlowService,
-		valEngine: deps.ValuationEngine,
-		conf:      deps.Config,
-		log:       logger,
-		maxUpload: 32 << 20, // 32 MB
+		svc:             deps.CashFlowService,
+		valProv:         valProv,
+		conf:            deps.Config,
+		log:             logger,
+		maxUpload:       1 << 30,
+		curveServiceURL: curveURL,
 	}
 	if deps.Config != nil && deps.Config.Server.MaxUploadBytes > 0 {
 		h.maxUpload = deps.Config.Server.MaxUploadBytes
 	}
 
+	router.HandleFunc("GET /health", h.Health())
+	router.HandleFunc("GET /scenarios", h.Scenarios())
 	router.HandleFunc("POST /calculate", h.Calculate())
 	router.HandleFunc("POST /cashflow/csv", h.ExportCashFlowCSV())
 }
 
 type calcResponse struct {
-	Status             string                `json:"status"`
-	DealsLoaded        int                   `json:"deals_loaded"`
-	CashflowsGenerated int                   `json:"cashflows_generated"`
-	Errors             int                   `json:"errors"`
-	RowErrors          int                   `json:"row_errors"`
-	FirstDealError     string                `json:"first_deal_error,omitempty"`
-	FirstRowError      string                `json:"first_row_error,omitempty"`
-	TotalPV            float64               `json:"total_pv"`
-	Cashflows          []cashflow.CashFlow   `json:"cashflows"`
+	CurveDate       string          `json:"curve_date"`
+	ScenarioVersion *string         `json:"scenario_version"`
+	Results         []dealResultDTO `json:"results"`
+	Errors          []dealErrorDTO  `json:"errors"`
 }
+
+type dealResultDTO struct {
+	DealID       int                           `json:"deal_id"`
+	NPV          map[string]float64            `json:"npv"`
+	NPVByBucket  map[string]map[string]float64 `json:"npv_by_bucket,omitempty"`
+	DNPV         map[string]float64            `json:"dnpv"`
+	DNPVByBucket map[string]map[string]float64 `json:"dnpv_by_bucket,omitempty"`
+	EC           float64                       `json:"ec"`
+	Cashflow     []cashflow.CashFlow           `json:"cashflow,omitempty"`
+}
+
+type dealErrorDTO struct {
+	DealID int    `json:"deal_id"`
+	Error  string `json:"error"`
+}
+
+func (h *CashFlowHandler) Health() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		response.Json(w, map[string]string{"status": "ok"}, http.StatusOK)
+	}
+}
+
+func (h *CashFlowHandler) Scenarios() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		response.Json(w, map[string]any{
+			"baseline":  baselineScenario,
+			"scenarios": stressScenarios,
+		}, http.StatusOK)
+	}
+}
+
+var errTooManyCashflowDeals = errors.New("too many deals for include_cashflow=true")
 
 func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Валидация HTTP
+		ct := r.Header.Get("Content-Type")
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "multipart/form-data") {
+			response.Json(w, map[string]string{"error": "unsupported Content-Type: expected multipart/form-data"}, http.StatusUnsupportedMediaType)
+			return
+		}
+
 		r.Body = http.MaxBytesReader(w, r.Body, h.maxUpload)
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			var mbe *http.MaxBytesError
@@ -84,77 +171,280 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		}
 		defer file.Close()
 
-		includeCashflow := r.FormValue("include_cashflow") == "true"
+		includeCashflow := strings.EqualFold(r.FormValue("include_cashflow"), "true")
+		includeBuckets := strings.EqualFold(r.FormValue("include_buckets"), "true")
 
-		h.log.Info("calculate: start", "file", fh.Filename, "size", fh.Size)
-
-		var (
-			mu         sync.Mutex
-			allFlows   []cashflow.CashFlow
-			flowsCount int
-			totalPV    float64
+		h.log.Info("calculate: start",
+			"file", fh.Filename,
+			"size", fh.Size,
+			"include_cashflow", includeCashflow,
+			"include_buckets", includeBuckets,
 		)
 
-		testCurve := &valuation.FlatCurve{AnnualRate: 0.15}
-
-		onFlows := func(deal cashflow.Deal, flowsByScenario map[string][]cashflow.CashFlow) error {
-			flows := flowsByScenario["Baseline"]
-
-			valFlows := make([]valuation.Flow, len(flows))
-			for i, cf := range flows {
-				valFlows[i] = cf
+		loadCurves := func(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
+			if h.curveServiceURL == "" {
+				return cashflow.CurveBatch{
+					Curves: buildFallbackTestCurves(),
+				}, nil
 			}
 
-			dealPV, err := h.valEngine.CalculatePV(valFlows, testCurve)
+			dateStr := reportDate.Format("2006-01-02")
+			fetched, err := curve.FetchAllCurves(ctx, h.curveServiceURL, dateStr)
+			if err != nil {
+				return cashflow.CurveBatch{}, err
+			}
+
+			curves := make(cashflow.CurveSet, len(fetched.Curves))
+			for scenName, cl := range fetched.Curves {
+				curves[scenName] = cl
+			}
+			return cashflow.CurveBatch{
+				Curves:          curves,
+				ScenarioVersion: fetched.ScenarioVersion,
+			}, nil
+		}
+
+		var (
+			mu              sync.Mutex
+			dealsSeen       atomic.Int64
+			scenarioVersion *string
+		)
+		results := make([]dealResultDTO, 0)
+
+		onFlows := func(deal cashflow.Deal, batch cashflow.CurveBatch, flowsByScenario map[string][]cashflow.CashFlow) error {
+			if includeCashflow {
+				if cnt := dealsSeen.Add(1); cnt > maxCashflowDeals {
+					return fmt.Errorf("%w: include_cashflow=true supports at most %d deals", errTooManyCashflowDeals, maxCashflowDeals)
+				}
+			}
+
+			valRes, err := h.valProv.EvaluateDeal(deal, flowsByScenario, batch.Curves, includeBuckets)
 			if err != nil {
 				return &cashflow.DealError{DealID: deal.DealID, Err: err}
 			}
 
-			mu.Lock()
-			totalPV += dealPV
-			flowsCount += len(flows)
-			if includeCashflow {
-				allFlows = append(allFlows, flows...)
+			dto := dealResultDTO{
+				DealID:       deal.DealID,
+				NPV:          valRes.NPV,
+				NPVByBucket:  valRes.NPVByBucket,
+				DNPV:         valRes.DNPV,
+				DNPVByBucket: valRes.DNPVByBucket,
+				EC:           valRes.EC,
 			}
+
+			if includeCashflow {
+				dto.Cashflow = flattenScenarioFlows(flowsByScenario)
+			}
+
+			mu.Lock()
+			if scenarioVersion == nil && batch.ScenarioVersion != nil {
+				scenarioVersion = batch.ScenarioVersion
+			}
+			results = append(results, dto)
 			mu.Unlock()
 
 			return nil
 		}
 
-		//потом изменить, должны быть сценарии которые нужны для valution
-		curves := cashflow.CurveSet{
-			"Baseline": testCurve,
-		}
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, curves, onFlows)
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows)
 		if err != nil {
-			h.log.Error("process failed", "err", err)
-			response.Json(w, map[string]string{"error": "internal error"}, http.StatusInternalServerError)
+			var curveErr *curve.CurveNotAvailableError
+			if errors.As(err, &curveErr) {
+				response.Json(w, map[string]string{"error": curveErr.Error()}, http.StatusServiceUnavailable)
+				return
+			}
+			if errors.Is(err, errTooManyCashflowDeals) {
+				response.Json(w, map[string]string{"error": err.Error()}, http.StatusRequestEntityTooLarge)
+				return
+			}
+			response.Json(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
 			return
+		}
+
+		sort.Slice(results, func(i, j int) bool {
+			return results[i].DealID < results[j].DealID
+		})
+
+		errDTOs := make([]dealErrorDTO, 0, len(stats.DealErrors))
+		for _, de := range stats.DealErrors {
+			errDTOs = append(errDTOs, dealErrorDTO{
+				DealID: de.DealID,
+				Error:  de.Err.Error(),
+			})
+		}
+		sort.Slice(errDTOs, func(i, j int) bool {
+			return errDTOs[i].DealID < errDTOs[j].DealID
+		})
+
+		curveDateStr := ""
+		if !stats.ReportDate.IsZero() {
+			curveDateStr = stats.ReportDate.Format("2006-01-02")
 		}
 
 		h.log.Info("calculate: done",
 			"file", fh.Filename,
-			"loaded", stats.Loaded,
-			"generated", flowsCount,
-			"errors", len(stats.DealErrors),
-			"total_pv", totalPV,
+			"curve_date", curveDateStr,
+			"ok", len(results),
+			"errors", len(errDTOs),
 		)
 
-		firstDeal := ""
-		if len(stats.DealErrors) > 0 {
-			firstDeal = stats.DealErrors[0].Error()
+		response.Json(w, calcResponse{
+			CurveDate:       curveDateStr,
+			ScenarioVersion: scenarioVersion,
+			Results:         results,
+			Errors:          errDTOs,
+		}, http.StatusOK)
+	}
+}
+
+func flattenScenarioFlows(flowsByScenario map[string][]cashflow.CashFlow) []cashflow.CashFlow {
+	total := 0
+	for _, list := range flowsByScenario {
+		total += len(list)
+	}
+	out := make([]cashflow.CashFlow, 0, total)
+
+	if base, ok := flowsByScenario[baselineScenario]; ok {
+		out = append(out, base...)
+	}
+	for _, scen := range stressScenarios {
+		if flows, ok := flowsByScenario[scen]; ok {
+			out = append(out, flows...)
+		}
+	}
+	return out
+}
+
+func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ct := r.Header.Get("Content-Type")
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "multipart/form-data") {
+			response.Json(w, map[string]string{"error": "unsupported Content-Type: expected multipart/form-data"}, http.StatusUnsupportedMediaType)
+			return
 		}
 
-		response.Json(w, calcResponse{
-			Status:             "success",
-			DealsLoaded:        stats.Loaded,
-			CashflowsGenerated: flowsCount,
-			Errors:             len(stats.DealErrors),
-			RowErrors:          stats.RowErrors,
-			FirstDealError:     firstDeal,
-			FirstRowError:      stats.FirstRowError,
-			TotalPV:            totalPV,
-			Cashflows:          allFlows,
+		r.Body = http.MaxBytesReader(w, r.Body, h.maxUpload)
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				response.Json(w, map[string]string{"error": "file too large"}, http.StatusRequestEntityTooLarge)
+				return
+			}
+			response.Json(w, map[string]string{"error": "bad form: " + err.Error()}, http.StatusBadRequest)
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+
+		file, fh, err := r.FormFile("file")
+		if err != nil {
+			response.Json(w, map[string]string{"error": "file required (field 'file')"}, http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		h.log.Info("cashflow_csv: start", "file", fh.Filename, "size", fh.Size)
+
+		csvWriter, err := csv.NewCSVWriter("../output", fh.Filename)
+		if err != nil {
+			h.log.Error("init csv writer failed", "err", err)
+			response.Json(w, map[string]string{"error": "internal error"}, http.StatusInternalServerError)
+			return
+		}
+
+		loadCurves := func(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
+			if h.curveServiceURL == "" {
+				return cashflow.CurveBatch{
+					Curves: cashflow.CurveSet{
+						baselineScenario: &valuation.ExcelTestCurve{},
+					},
+				}, nil
+			}
+
+			dateStr := reportDate.Format("2006-01-02")
+			fetched, err := curve.FetchAllCurves(ctx, h.curveServiceURL, dateStr)
+			if err != nil {
+				return cashflow.CurveBatch{}, err
+			}
+
+			curves := make(cashflow.CurveSet, len(fetched.Curves))
+			for scenName, cl := range fetched.Curves {
+				curves[scenName] = cl
+			}
+			return cashflow.CurveBatch{
+				Curves:          curves,
+				ScenarioVersion: fetched.ScenarioVersion,
+			}, nil
+		}
+
+		var (
+			mu        sync.Mutex
+			writeErr  error
+			rowsCount atomic.Int64
+		)
+
+		onFlows := func(deal cashflow.Deal, batch cashflow.CurveBatch, flowsByScenario map[string][]cashflow.CashFlow) error {
+			orderedFlows := flattenScenarioFlows(flowsByScenario)
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			if writeErr != nil {
+				return writeErr
+			}
+
+			if err := csvWriter.WriteFlows(orderedFlows); err != nil {
+				writeErr = err
+				return err
+			}
+			rowsCount.Add(int64(len(orderedFlows)))
+			return nil
+		}
+
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows)
+		if err != nil {
+			_ = csvWriter.Close()
+			var curveErr *curve.CurveNotAvailableError
+			if errors.As(err, &curveErr) {
+				response.Json(w, map[string]string{"error": curveErr.Error()}, http.StatusServiceUnavailable)
+				return
+			}
+			h.log.Error("cashflow_csv: process failed", "err", err)
+			response.Json(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			return
+		}
+		if writeErr != nil {
+			_ = csvWriter.Close()
+			h.log.Error("cashflow_csv: write failed", "err", writeErr)
+			response.Json(w, map[string]string{"error": "failed to write csv"}, http.StatusInternalServerError)
+			return
+		}
+
+		if err := csvWriter.Close(); err != nil {
+			h.log.Error("cashflow_csv: close writer failed", "err", err)
+			response.Json(w, map[string]string{"error": "internal error"}, http.StatusInternalServerError)
+			return
+		}
+
+		totalRows := int(rowsCount.Load())
+
+		h.log.Info("cashflow_csv: done",
+			"file", fh.Filename,
+			"saved_to", csvWriter.Path(),
+			"loaded", stats.Loaded,
+			"rows", totalRows,
+			"deal_errors", len(stats.DealErrors),
+		)
+
+		response.Json(w, map[string]any{
+			"status":          "success",
+			"saved_to":        csvWriter.Path(),
+			"deals":           stats.Loaded,
+			"rows":            totalRows,
+			"deal_errors":     len(stats.DealErrors),
+			"row_errors":      stats.RowErrors,
+			"first_row_error": stats.FirstRowError,
 		}, http.StatusOK)
 	}
 }

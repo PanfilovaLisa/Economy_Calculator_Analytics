@@ -2,6 +2,8 @@ package configs
 
 import (
 	"os"
+	"runtime"
+	"strconv"
 
 	"github.com/joho/godotenv"
 )
@@ -9,6 +11,7 @@ import (
 type Config struct {
 	Db     DbConfig
 	Server ServerConfig
+	Curve  CurveConfig
 	Data   DataConfig
 	Output OutputConfig
 }
@@ -23,6 +26,10 @@ type ServerConfig struct {
 	Workers        int
 }
 
+type CurveConfig struct {
+	ServiceURL string
+}
+
 type DataConfig struct {
 	IndicesDir string
 }
@@ -33,29 +40,40 @@ type OutputConfig struct {
 }
 
 func LoadConfig() *Config {
-	_ = godotenv.Load(".env")
+	if err := godotenv.Load(".env"); err != nil {
+		_ = godotenv.Load("../.env")
+	}
 
-	cfg := &Config{
+	workers := getenvInt("WORKERS", runtime.NumCPU())
+	if workers < 1 {
+		workers = 4
+	}
+
+	maxUploadMB := getenvInt("MAX_UPLOAD_MB", 1024)
+	if maxUploadMB < 1 {
+		maxUploadMB = 1024
+	}
+
+	return &Config{
 		Db: DbConfig{
 			Dsn: os.Getenv("DSN"),
 		},
 		Server: ServerConfig{
 			Addr:           getenv("HTTP_ADDR", ":8082"),
-			MaxUploadBytes: 32 << 20,
-			Workers:        4,
+			MaxUploadBytes: int64(maxUploadMB) << 20,
+			Workers:        workers,
+		},
+		Curve: CurveConfig{
+			ServiceURL: os.Getenv("CURVE_SERVICE_URL"),
 		},
 		Data: DataConfig{
 			IndicesDir: getenv("INDICES_DIR", "./data"),
 		},
 		Output: OutputConfig{
-			Dir:          getenv("OUTPUT_DIR", "../history"),
+			Dir:          getenv("OUTPUT_DIR", "../output"),
 			DecimalComma: true,
 		},
 	}
-	if cfg.Db.Dsn == "" {
-		return nil
-	}
-	return cfg
 }
 
 func getenv(key, def string) string {
@@ -63,4 +81,16 @@ func getenv(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func getenvInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
 }

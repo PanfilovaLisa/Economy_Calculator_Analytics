@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"analytics/configs"
 
@@ -15,7 +16,16 @@ import (
 
 type CurveSet map[string]CurveProvider
 
-type FlowHandler func(deal Deal, flowsByScenario map[string][]CashFlow) error
+type CurveBatch struct {
+	Curves          CurveSet
+	ScenarioVersion *string
+}
+
+type CurveLoader func(ctx context.Context, reportDate time.Time) (CurveBatch, error)
+
+type FlowHandler func(deal Deal, batch CurveBatch, flowsByScenario map[string][]CashFlow) error
+
+var ErrDifferentReportDates = errors.New("different report_dttm in batch")
 
 type CashFlowService struct {
 	Config        *configs.Config
@@ -55,6 +65,7 @@ func runDiscriminator(deal Deal, dctx flowContext) ([]CashFlow, error) {
 
 type Stats struct {
 	Loaded        int
+	ReportDate    time.Time
 	DealErrors    []*DealError
 	RowErrors     int
 	FirstRowError string
@@ -70,22 +81,31 @@ func isScenarioDependent(deal Deal) bool {
 	return deal.RateType == RateFloat || deal.SubRateTypeCd == RateFloat
 }
 
-func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, curves CurveSet, onFlows FlowHandler) (Stats, error) {
+func (s *CashFlowService) ProcessPortfolio(
+	ctx context.Context,
+	file io.Reader,
+	loadCurves CurveLoader,
+	onFlows FlowHandler,
+) (Stats, error) {
 	var (
 		loadedCount atomic.Int64
 		mu          sync.Mutex
 		stats       Stats
+
+		batchMu sync.RWMutex
+		batch   CurveBatch
 	)
 
 	reqIdxCache := NewPortfolioIndexCache(s.IndexProvider)
 
+	rawCh := make(chan Deal, s.Workers*16)
 	dealsCh := make(chan Deal, s.Workers*16)
 	g, gctx := errgroup.WithContext(ctx)
 
-	// Producer
+	//Reader
 	g.Go(func() error {
-		defer close(dealsCh)
-		rowErrs, err := StreamDeals(gctx, file, dealsCh, 1000)
+		defer close(rawCh)
+		rowErrs, err := StreamDeals(gctx, file, rawCh, 1000)
 		if len(rowErrs) > 0 {
 			mu.Lock()
 			stats.RowErrors = len(rowErrs)
@@ -95,7 +115,54 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 		return err
 	})
 
-	// Workers
+	//проверяет единый report_dttm и 1 раз загружает кривые по первой сделке
+	g.Go(func() error {
+		defer close(dealsCh)
+
+		var firstReportDate time.Time
+		hasFirst := false
+
+		for d := range rawCh {
+			if d.ReportDate.IsZero() {
+				return fmt.Errorf("deal %d: empty report_dttm", d.DealID)
+			}
+
+			if !hasFirst {
+				firstReportDate = d.ReportDate
+				hasFirst = true
+
+				mu.Lock()
+				stats.ReportDate = firstReportDate
+				mu.Unlock()
+
+				if loadCurves != nil {
+					loadedBatch, err := loadCurves(gctx, firstReportDate)
+					if err != nil {
+						return err
+					}
+					batchMu.Lock()
+					batch = loadedBatch
+					batchMu.Unlock()
+				}
+			} else if !d.ReportDate.Equal(firstReportDate) {
+				return fmt.Errorf("%w: expected %s, got %s in deal %d",
+					ErrDifferentReportDates,
+					firstReportDate.Format("2006-01-02"),
+					d.ReportDate.Format("2006-01-02"),
+					d.DealID,
+				)
+			}
+
+			select {
+			case dealsCh <- d:
+			case <-gctx.Done():
+				return gctx.Err()
+			}
+		}
+		return nil
+	})
+
+	//Workers
 	for i := 0; i < s.Workers; i++ {
 		g.Go(func() error {
 			var localErrors []*DealError
@@ -111,7 +178,11 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 			for d := range dealsCh {
 				loadedCount.Add(1)
 
-				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curves, reqIdxCache)
+				batchMu.RLock()
+				curBatch := batch
+				batchMu.RUnlock()
+
+				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curBatch.Curves, reqIdxCache)
 				if err != nil {
 					var de *DealError
 					if errors.As(err, &de) {
@@ -122,7 +193,7 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 				}
 
 				if onFlows != nil {
-					if err := onFlows(d, flowsByScenario); err != nil {
+					if err := onFlows(d, curBatch, flowsByScenario); err != nil {
 						var de *DealError
 						if errors.As(err, &de) {
 							localErrors = append(localErrors, de)
