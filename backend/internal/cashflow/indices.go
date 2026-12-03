@@ -1,100 +1,136 @@
 package cashflow
 
 import (
-	"bufio"
+	"context"
 	"fmt"
-	"os"
 	"sort"
-	"strconv"
-	"strings"
+	"sync"
 	"time"
+
+	"analytics/internal/indices"
 )
 
-//одна точка истории индекса
 type indexPoint struct {
 	Date time.Time
 	Rate float64
 }
 
-// отсортированная по дате история индекса
 type indexSeries struct {
 	Points []indexPoint
 }
 
-// ставка индекса на дату t: значение последней точки <= t
-// Если t раньше первой точки - 0
-// Если история пуста - false
 func (s indexSeries) rateAt(t time.Time) (float64, bool) {
 	if len(s.Points) == 0 {
 		return 0, false
 	}
-	//бинарный поиск: первая точка с Date > t
 	i := sort.Search(len(s.Points), func(i int) bool {
 		return s.Points[i].Date.After(t)
 	})
 	if i == 0 {
-		return 0, true
+		return 0, false
 	}
 	return s.Points[i-1].Rate, true
 }
 
-//читает файл "дата;ставка"
-// Строки с ошибкой парсинга пропускаются (с логом через возвращаемую error-агрегацию).
-func loadIndexSeries(path string) (indexSeries, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return indexSeries{}, fmt.Errorf("loadIndexSeries: open %s: %w", path, err)
-	}
-	defer f.Close()
-
-	var points []indexPoint
-	sc := bufio.NewScanner(f)
-	lineNo := 0
-	for sc.Scan() {
-		lineNo++
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, ";", 2)
-		if len(parts) != 2 {
-			return indexSeries{}, fmt.Errorf("loadIndexSeries: %s:%d: expected 'date;rate', got %q", path, lineNo, line)
-		}
-		dt, err := parseDate(strings.TrimSpace(parts[0]))
-		if err != nil {
-			return indexSeries{}, fmt.Errorf("loadIndexSeries: %s:%d: date %q: %w", path, lineNo, parts[0], err)
-		}
-		rate, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-		if err != nil {
-			return indexSeries{}, fmt.Errorf("loadIndexSeries: %s:%d: rate %q: %w", path, lineNo, parts[1], err)
-		}
-		points = append(points, indexPoint{Date: dt, Rate: rate})
-	}
-	if err := sc.Err(); err != nil {
-		return indexSeries{}, fmt.Errorf("loadIndexSeries: read %s: %w", path, err)
-	}
-
-	sort.Slice(points, func(i, j int) bool {
-		return points[i].Date.Before(points[j].Date)
-	})
-	return indexSeries{Points: points}, nil
+// получает историю ставок на заданный интервал [from, to]
+type IndexProvider interface {
+	GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error)
 }
 
-//читает все известные индексы. Пока только CBKEY1M
-// Возвращает map: имя индекса -> серия
-// Отсутствие файла - не фатально: индекс просто не будет найден,
-// и FLOAT-сделки с этим индексом упадут на базовую ставку
-func loadIndices(dir string) map[string]indexSeries {
-	out := make(map[string]indexSeries)
+// связывает пакет internal/indices с интерфейсом IndexProvider
+type IndexAdapter struct {
+	provider *indices.Provider
+}
 
-	cbkeyPath := dir + "/cbkey.txt"
-	if s, err := loadIndexSeries(cbkeyPath); err == nil {
-		out["CBKEY1M"] = s
-	} else {
-		// Логируем наверх через fmt - handler сам решит, печатать или нет
-		// потом переделать на log, когда добавиться
-		fmt.Printf("ВНИМАНИЕ: индекс CBKEY1M не загружен (%v); FLOAT-сделки с CBKEY1M будут использовать interest_rate\n", err)
+func NewIndexAdapter() *IndexAdapter {
+	return &IndexAdapter{
+		provider: indices.NewProvider(),
+	}
+}
+
+func (a *IndexAdapter) GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error) {
+	pts, err := a.provider.GetSeries(ctx, indicator, from, to)
+	if err != nil {
+		return indexSeries{}, err
+	}
+	out := make([]indexPoint, len(pts))
+	for i, p := range pts {
+		out[i] = indexPoint{Date: p.Date, Rate: p.Rate}
+	}
+	return indexSeries{Points: out}, nil
+}
+
+// кэширует индексы на время одного прогона ProcessPortfolio
+// и при необходимости докачивает более раннюю историю при встрече длинных сделок
+type PortfolioIndexCache struct {
+	base  IndexProvider
+	mu    sync.Mutex
+	items map[string]*cacheEntry
+}
+
+type cacheEntry struct {
+	done     chan struct{}
+	fromDate time.Time
+	mu       sync.Mutex
+	series   indexSeries
+	err      error
+}
+
+func NewPortfolioIndexCache(base IndexProvider) *PortfolioIndexCache {
+	return &PortfolioIndexCache{
+		base:  base,
+		items: make(map[string]*cacheEntry),
+	}
+}
+
+func (c *PortfolioIndexCache) GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error) {
+	// изначально 5 года назад от reportDate (to), или раньше, если первая сделка сразу длиннее
+	desiredFrom := to.AddDate(-1, 0, 0)
+	if from.Before(desiredFrom) {
+		desiredFrom = from.AddDate(0, -1, 0)
 	}
 
-	return out
+	key := indicator + ":" + to.Format("2006-01-02")
+
+	c.mu.Lock()
+	entry, exists := c.items[key]
+	if !exists {
+		entry = &cacheEntry{done: make(chan struct{}), fromDate: desiredFrom}
+		c.items[key] = entry
+		c.mu.Unlock()
+
+		entry.series, entry.err = c.base.GetIndexSeries(ctx, indicator, desiredFrom, to)
+		close(entry.done)
+	} else {
+		c.mu.Unlock()
+		<-entry.done
+	}
+
+	if entry.err != nil {
+		return indexSeries{}, entry.err
+	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	// Если нужная дата левее закэшированного окна - докачиваем недостающий кусок
+	if from.Before(entry.fromDate) {
+		newFrom := from.AddDate(0, -1, 0)
+		fetchTo := entry.fromDate.AddDate(0, 0, -1)
+
+		olderSeries, err := c.base.GetIndexSeries(ctx, indicator, newFrom, fetchTo)
+		if err != nil {
+			return indexSeries{}, fmt.Errorf("extend index history %s [%s..%s]: %w",
+				indicator, newFrom.Format("2006-01-02"), fetchTo.Format("2006-01-02"), err)
+		}
+
+		merged := make([]indexPoint, 0, len(olderSeries.Points)+len(entry.series.Points))
+		merged = append(merged, olderSeries.Points...)
+		merged = append(merged, entry.series.Points...)
+
+		entry.series = indexSeries{Points: merged}
+		entry.fromDate = newFrom
+	}
+
+	return entry.series, nil
 }

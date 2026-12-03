@@ -3,54 +3,72 @@ package cashflow
 import "time"
 
 func GetTimeBucket(days int) string {
-	switch {
-	case days <= 1:
-		return "1d"
-	case days <= 30:
-		return "1m"
-	case days <= 90:
-		return "3m"
-	case days <= 180:
-		return "6m"
-	case days <= 270:
-		return "9m"
-	case days <= 365:
-		return "1y"
-	case days <= 547:
-		return "1.5y"
-	case days <= 730:
-		return "2y"
-	case days <= 1095:
-		return "3y"
-	case days <= 1460:
+	if days <= 1460 { 
+		if days <= 270 {
+			if days <= 30 {
+				if days <= 1 {
+					return "1d"
+				}
+				return "1m"
+			}
+			if days <= 90 {
+				return "3m"
+			}
+			if days <= 180 {
+				return "6m"
+			}
+			return "9m"
+		}
+		if days <= 547 {
+			if days <= 365 {
+				return "1y"
+			}
+			return "1.5y"
+		}
+		if days <= 730 {
+			return "2y"
+		}
+		if days <= 1095 {
+			return "3y"
+		}
 		return "4y"
-	case days <= 1825:
-		return "5y"
-	case days <= 2190:
-		return "6y"
-	case days <= 2555:
-		return "7y"
-	case days <= 2920:
-		return "8y"
-	case days <= 3285:
-		return "9y"
-	case days <= 3650:
-		return "10y"
-	case days <= 5475:
-		return "15y"
-	case days <= 7300:
-		return "20y"
-	default:
-		return "30y"
 	}
+
+	if days <= 3285 {
+		if days <= 2190 {
+			if days <= 1825 {
+				return "5y"
+			}
+			return "6y"
+		}
+		if days <= 2555 {
+			return "7y"
+		}
+		if days <= 2920 {
+			return "8y"
+		}
+		return "9y"
+	}
+
+	if days <= 5475 {
+		if days <= 3650 {
+			return "10y"
+		}
+		return "15y"
+	}
+	if days <= 7300 {
+		return "20y"
+	}
+	return "30y"
 }
 
 func emitPrincipal(
-	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.ScenarioName,
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -66,38 +84,39 @@ func emitPrincipal(
 		InterestAmount: 0,
 		RemainingBalance:  ctx.Signed(balanceAfter),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: curRate,
+		CurrentRate: curRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
 func emitPrepayment(
-	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
-	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter)
+	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter, curRate, subCurRate)
 	cf.PaymentType = TypePrepayment
 	return cf
 }
 
 func emitClose(
-	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
-	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter)
+	cf := emitPrincipal(deal, ctx, from, to, principal, balanceAfter, curRate, subCurRate)
 	cf.PaymentType = TypeClosePayment
 	return cf
 }
 
 func emitInterest(
-	deal Deal, ctx flowContext, from, to time.Time, interest, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, interest, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.ScenarioName,
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -113,23 +132,23 @@ func emitInterest(
 		InterestAmount:  ctx.Signed(interest),
 		RemainingBalance:  ctx.Signed(balanceAfter),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: curRate,
+		CurrentRate: curRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
-// строка repricing
 func emitRepricing(
-	deal Deal, ctx flowContext, from, to time.Time, balance, prevRate, curRate float64,
+	deal Deal, ctx flowContext, from, to time.Time, balance, prevRate, curRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.ScenarioName,
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -150,18 +169,18 @@ func emitRepricing(
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
-// строка sub процентов
 func emitSubInterest(
-	deal Deal, ctx flowContext, from, to time.Time, subInterestAmount, balanceAfter float64,
+	deal Deal, ctx flowContext, from, to time.Time, subInterestAmount, balanceAfter, сurRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.ScenarioName,
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -177,23 +196,23 @@ func emitSubInterest(
 		InterestAmount:  0,
 		RemainingBalance:  ctx.Signed(balanceAfter),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: сurRate,
+		CurrentRate: сurRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: ctx.Signed(subInterestAmount),
-		SubPrevRate: 0,
-		SubCurrentRate: 0,
+		SubPrevRate: subCurRate,
+		SubCurrentRate: subCurRate,
 	}
 }
 
-// строка sub repricing
 func emitSubRepricing(
-	deal Deal, ctx flowContext, from, to time.Time, balance, subPrevRate, subCurRate float64,
+	deal Deal, ctx flowContext, from, to time.Time, balance, сurRate, subPrevRate, subCurRate float64,
 	) CashFlow {
 	days := daysBetween(deal.ReportDate, to)
 	return CashFlow{
 		DealID: deal.DealID,
+		Scenario: ctx.ScenarioName,
 		Currency: deal.Currency,
 		Discriminator: deal.Discriminator,
 		BehaviorModelCd: deal.BehaviorModelCd,
@@ -209,8 +228,8 @@ func emitSubRepricing(
 		InterestAmount: 0,
 		RemainingBalance:  ctx.Signed(balance),
 
-		PrevRate: 0,
-		CurrentRate: 0,
+		PrevRate: сurRate,
+		CurrentRate: сurRate,
 
 		SubRateType: deal.SubRateTypeCd,
 		SubInterestAmount: 0,

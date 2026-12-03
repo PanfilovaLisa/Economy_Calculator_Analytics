@@ -11,60 +11,35 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 
 	n := len(sched.Principal) - 1 //-1 без shed[0], тк это прошлая дата
 
-	//начальная ставка
-	initialRate := fullRate(deal.InterestRate, deal.BaseIndicatorRate, deal.RateType)
-	initialRate = clampRate(initialRate, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
-	switch deal.RateType {
-	case RateFloat:
-		if len(sched.Repricing) > 0 && sched.Repricing[0].Value != -1 {
-			initialRate = sched.Repricing[0].Value
-		}
-	case RateFixed:
-		if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1{
-			initialRate = sched.FixedSteps[0].Value
-		}
-	}
-	initialRate =  roundRate(initialRate)
-
-	//начальная ставка для sub
-	var SubInitialRate float64 = 0
-	if ctx.hasSub {
-		SubInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
-		if deal.SubRateTypeCd == RateFloat{
-			if len(sched.SubRepricing) > 0 && sched.SubRepricing[0].Value != -1 {
-				SubInitialRate = sched.SubRepricing[0].Value
-			}
-		}
-		SubInitialRate =  roundRate(SubInitialRate)
-	}
-
 	remaining := ctx.Remaining
 	fixedPrincipal := roundMoney(remaining / float64(n))
 
+	hasAccruedInterest := false 
+
 	prevRate := 0.0
-	currentRate := initialRate
+	currentRate := ctx.InitialRate
 	fromRepricing := time.Time{}
 	fromInterest := time.Time{} // начало текущего процентного интервала, может меняться во время репрайсинга и тела
 	accruedInterestForInterest := 0.0
 	fromPrincipal := time.Time{} // начало текущего интервала тела
 
 	SubPrevRate := 0.0
-	SubCurrentRate := SubInitialRate
+	subCurrentRate := ctx.SubInitialRate
 	fromSubRepricing := time.Time{}
 	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
 	accruedSubInterestForInterest := 0.0 
 
-	var cfs []CashFlow
+	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd))
 
 	it := newEventIter(sched, deal.RateType)
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {
 		switch ev.Type {
 		case EvRepricing:
-			if ev.Value == -1 {
+			if ev.Value == -1 && it.k == 1 {
 				fromRepricing = ev.Date
 				break 
 			}
-			if !fromInterest.IsZero() {
+			if !fromInterest.IsZero() && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				//копим проценты для процентов со старой ставкой
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
@@ -76,7 +51,7 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			currentRate = roundRate(ev.Value)
 
 			if !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
-				cfs = append(cfs, emitRepricing(deal, ctx, fromRepricing, ev.Date, remaining, prevRate, currentRate))
+				cfs = append(cfs, emitRepricing(deal, ctx, fromRepricing, ev.Date, remaining, prevRate, currentRate, subCurrentRate))
 			}
 
 			fromRepricing = ev.Date
@@ -85,34 +60,40 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			if fromInterest.IsZero() && it.j == 1 {
 				fromInterest = ev.Date
 				accruedInterestForInterest = 0
+				if ctx.AccruedInterest != 0 {
+					accruedInterestForInterest = ctx.AccruedInterest
+					hasAccruedInterest = true
+					fromInterest = deal.ReportDate
+				}
 				break
 			}
+			if hasAccruedInterest { hasAccruedInterest = false }
 
 			yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 			rate := currentRate
 			accruedInterestForInterest += remaining * rate * yearFrac
 			
-			cfs = append(cfs, emitInterest(deal, ctx, sched.Interest[it.j - 2].Date, ev.Date, roundMoney(accruedInterestForInterest), remaining))
+			cfs = append(cfs, emitInterest(deal, ctx, sched.Interest[it.j - 2].Date, ev.Date, roundMoney(accruedInterestForInterest), remaining, currentRate, subCurrentRate))
 			fromInterest = ev.Date
 			accruedInterestForInterest = 0
 
 		case SubEvRepricing:
-			if ev.Value == -1 {
+			if ev.Value == -1 && it.n == 1 {
 				fromSubRepricing = ev.Date
 				break 
 			}
 			if !fromSubInterest.IsZero() {
 				yearFrac := YearFraction(fromSubInterest, ev.Date, ctx.DayConvention)
-				rate := SubCurrentRate
+				rate := subCurrentRate
 				accruedSubInterestForInterest += remaining * rate * yearFrac
 				fromSubInterest = ev.Date
 			}
 
-			SubPrevRate = SubCurrentRate
-			SubCurrentRate = roundRate(ev.Value)
+			SubPrevRate = subCurrentRate
+			subCurrentRate = roundRate(ev.Value)
 
 			if !fromSubRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
-				cfs = append(cfs, emitSubRepricing(deal, ctx, fromSubRepricing, ev.Date, remaining, SubPrevRate, SubCurrentRate))
+				cfs = append(cfs, emitSubRepricing(deal, ctx, fromSubRepricing, ev.Date, remaining, currentRate, SubPrevRate, subCurrentRate))
 			}
 
 			fromSubRepricing = ev.Date
@@ -125,10 +106,10 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			}
 
 			yearFrac := YearFraction(fromSubInterest, ev.Date, ctx.DayConvention)
-			rate := SubCurrentRate
+			rate := subCurrentRate
 			accruedSubInterestForInterest += remaining * rate * yearFrac
 			
-			cfs = append(cfs, emitSubInterest(deal, ctx, sched.SubInterest[it.m - 2].Date, ev.Date, roundMoney(accruedSubInterestForInterest), remaining))
+			cfs = append(cfs, emitSubInterest(deal, ctx, sched.SubInterest[it.m - 2].Date, ev.Date, roundMoney(accruedSubInterestForInterest), remaining, currentRate, subCurrentRate))
 			fromSubInterest = ev.Date
 			accruedSubInterestForInterest = 0
 
@@ -137,13 +118,18 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				fromPrincipal = ev.Date
 				break
 			}
+			if ev.IsClose {
+				principal := remaining
+				remaining = 0
+				cfs = append(cfs, emitClose(deal, ctx, fromPrincipal, deal.MaturityDate, principal, remaining, currentRate, subCurrentRate))
+				return cfs, nil
+			}
 
 			// Тело = remaining / n = fixedPrincipal
 			principal := fixedPrincipal
-			if remaining - principal < 0 { principal = roundMoney(remaining) }
+			if remaining - principal < 0 { principal = remaining }
 
-			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) {
-				//копим проценты для процентов по старому телу
+			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
 				accruedInterestForInterest += remaining * rate * yearFrac
@@ -151,20 +137,27 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			}
 			if !fromSubInterest.IsZero() && !fromSubInterest.Equal(ev.Date) {
 				yearFrac := YearFraction(fromSubInterest, ev.Date, ctx.DayConvention)
-				rate := SubCurrentRate
+				rate := subCurrentRate
 				accruedSubInterestForInterest += remaining * rate * yearFrac
 				fromSubInterest = ev.Date
 			}
 
-			remaining -= principal
+			remaining = roundMoney(remaining - principal)
 
 			prevPrincipalDate := sched.Principal[it.i - 2].Date
-			cfs = append(cfs, emitPrincipal(deal, ctx, prevPrincipalDate, ev.Date, principal, roundMoney(remaining)))
+			cfs = append(cfs, emitPrincipal(deal, ctx, prevPrincipalDate, ev.Date, principal, roundMoney(remaining), currentRate, subCurrentRate))
 
-			//
-			if prep := calcPrepayment(remaining, deal.BehaviorModelCd, prevPrincipalDate, ev.Date, ctx.DayConvention); prep > 0 {
-				remaining -= prep
-				cfs = append(cfs, emitPrepayment(deal, ctx, prevPrincipalDate, ev.Date, prep, roundMoney(remaining)))
+			if prep := calcPrepayment(ctx.Behavior, PrepaymentInput{
+				Deal:             deal,
+				CurrentRate:      currentRate,
+				RemainingBalance: remaining,
+				FromDate:         fromPrincipal,
+				ToDate:           ev.Date,
+				DayConvention:    ctx.DayConvention,
+				Curve:            ctx.Curve,
+			}); prep > 0 {
+				remaining = roundMoney(remaining - prep)
+				cfs = append(cfs, emitPrepayment(deal, ctx, prevPrincipalDate, ev.Date, prep, remaining, currentRate, subCurrentRate))
 
 				// Пересчитываем фиксированный платеж тела на оставшиеся периоды
 				remainingPayments := len(sched.Principal) - it.i
@@ -172,16 +165,9 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 					fixedPrincipal = roundMoney(remaining / float64(remainingPayments))
 				}
 			}
-			//
 
 			fromPrincipal = ev.Date
 		}
 	}
-
-	principal := roundMoney(remaining)
-	remaining = 0
-
-	cfs = append(cfs, emitClose(deal, ctx, fromPrincipal, deal.MaturityDate, principal, remaining))
-
 	return cfs, nil
 }

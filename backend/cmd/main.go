@@ -12,29 +12,29 @@ import (
 
 func main() {
 	conf := configs.LoadConfig()
-	if conf == nil {
-		panic("config is nil")
-	}
 
 	router := http.NewServeMux()
-	
+
 	cashFlowService := cashflow.NewCashFlowService(conf)
-	
-	handler.NewCashFlowHandler(router, handler.CashFlowHandlerDeps{
+
+	handler.NewCalcHandler(router, handler.CashFlowHandlerDeps{
 		CashFlowService: cashFlowService,
 		Config:          conf,
+		CurveServiceURL: conf.Curve.ServiceURL,
 	})
 
 	server := &http.Server{
-		Addr:              ":8082",
+		Addr:              conf.Server.Addr,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      120 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		WriteTimeout:      1600 * time.Second,
+		IdleTimeout:       1600 * time.Second,
 	}
 
-	log.Println("Сервер запущен на порте 8082")
+	log.Printf("Сервер запущен на %s (workers=%d, curve_url=%q)",
+		conf.Server.Addr, conf.Server.Workers, conf.Curve.ServiceURL)
+
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("ОШИБКА ЗАПУСКА СЕРВЕРА: %v", err)
 	}

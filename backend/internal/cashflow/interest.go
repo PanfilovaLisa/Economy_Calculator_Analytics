@@ -1,39 +1,39 @@
 package cashflow
 
 import (
-	"strings"
-	"strconv"
 	"fmt"
-	"time"
 	"math"
+	"strconv"
+	"strings"
+	"time"
 )
 
 func roundMoney(x float64) float64 {
-    return math.Round(x*100) / 100
+	return math.Round(x*100) / 100
 }
 
 func roundRate(x float64) float64 {
-    return math.Round(x*10000) / 10000
+	return math.Round(x*1000000000) / 1000000000
 }
 
-//полная ставка до cap/floor: маржа + индекс (только для FLOAT с индексом)
+// полная ставка до cap/floor: маржа + индекс (только для FLOAT с индексом)
 // Для FIXED просто interest_rate
 func fullRate(interestRate float64, indicatorRate *float64, rateType string) float64 {
-    if rateType == RateFloat && indicatorRate != nil {
-        return interestRate + *indicatorRate
-    }
-    return interestRate
+	if rateType == RateFloat && indicatorRate != nil {
+		return interestRate + *indicatorRate
+	}
+	return interestRate
 }
 
-//применяет cap/floor к ставке
+// применяет cap/floor к ставке
 func clampRate(rate float64, capLimit, floorLimit *float64) float64 {
-    if capLimit != nil && rate > *capLimit {
-        rate = *capLimit
-    }
-    if floorLimit != nil && rate < *floorLimit {
-        rate = *floorLimit
-    }
-    return rate
+	if capLimit != nil && rate > *capLimit {
+		rate = *capLimit
+	}
+	if floorLimit != nil && rate < *floorLimit {
+		rate = *floorLimit
+	}
+	return rate
 }
 
 func periodsPerYear(period string) (float64, error) {
@@ -68,68 +68,80 @@ func periodsPerYear(period string) (float64, error) {
 	}
 }
 
-//число дат тела (без accrualStart) >= t
+// число дат тела (без accrualStart) >= t
 // Используется для recast PMT на дате репрайсинга: сколько платежей тела осталось
-func countPrincipalAfter(principal []scheduleItem, t time.Time) int {
-    cnt := 0
-    for idx := 1; idx < len(principal); idx++ {   // 0-й — accrualStart, пропускаем
-        if !principal[idx].Date.Before(t) {
-            cnt++
-        }
-    }
-    return cnt
+func countPrincipalAfter(principal []ScheduleItem, t time.Time) int {
+	cnt := 0
+	for idx := 1; idx < len(principal); idx++ { // 0-й - accrualStart, пропускаем
+		if !principal[idx].Date.Before(t) {
+			cnt++
+		}
+	}
+	return cnt
 }
 
-//целое число календарных дней от a до b
-// Обе даты обрезаются до полуночи UTC, чтобы избежать влияния времени суток и DST
+// переводит календарную дату (y, m, d) в порядковый номер дня (алгоритм Говарда Хиннанта)
+func civilDays(y int, m time.Month, d int) int {
+	month := int(m)
+	if month <= 2 {
+		y--
+		month += 12
+	}
+	era := y / 400
+	if y < 0 {
+		era = (y - 399) / 400
+	}
+	yoe := y - era*400
+	doy := (153*(month-3)+2)/5 + d - 1
+	doe := yoe*365 + yoe/4 - yoe/100 + doy
+	return era*146097 + doe - 719468
+}
+
+// daysBetween возвращает точное число календарных дней между a и b
 func daysBetween(a, b time.Time) int {
-	aa := time.Date(a.Year(), a.Month(), a.Day(), 0, 0, 0, 0, time.UTC)
-	bb := time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
-	return int(bb.Sub(aa).Hours() / 24)
+	ya, ma, da := a.Date()
+	yb, mb, db := b.Date()
+	return civilDays(yb, mb, db) - civilDays(ya, ma, da)
 }
 
-//високосный год
+// високосный год
 func isLeapYear(y int) bool {
 	return y%4 == 0 && (y%100 != 0 || y%400 == 0)
 }
 
-//доля года по ACT/ACT ISDA
+// доля года по ACT/ACT ISDA
 func actActISDA(start, end time.Time) float64 {
-	if start.Year() == end.Year() {
+	ys, ms, ds := start.Date()
+	ye, me, de := end.Date()
+
+	if ys == ye {
 		div := 365.0
-		if isLeapYear(start.Year()) {
+		if isLeapYear(ys) {
 			div = 366.0
 		}
-		return float64(daysBetween(start, end)) / div
+		return float64(civilDays(ye, me, de)-civilDays(ys, ms, ds)) / div
 	}
-
-	sum := 0.0
 
 	// Первый год: от start до 31.12 включительно
-	endOfY1 := time.Date(start.Year(), 12, 31, 0, 0, 0, 0, start.Location())
 	div1 := 365.0
-	if isLeapYear(start.Year()) {
+	if isLeapYear(ys) {
 		div1 = 366.0
 	}
-	sum += float64(daysBetween(start, endOfY1)+1) / div1
+	sum := float64(civilDays(ys, 12, 31)-civilDays(ys, ms, ds)+1) / div1
 
-	// Полные годы между
-	for y := start.Year() + 1; y < end.Year(); y++ {
-		sum += 1.0
-	}
+	sum += float64(ye - ys - 1)
 
 	// Последний год: от 01.01 до end (невключительно)
-	startOfY2 := time.Date(end.Year(), 1, 1, 0, 0, 0, 0, end.Location())
 	div2 := 365.0
-	if isLeapYear(end.Year()) {
+	if isLeapYear(ye) {
 		div2 = 366.0
 	}
-	sum += float64(daysBetween(startOfY2, end)) / div2
+	sum += float64(civilDays(ye, me, de)-civilDays(ye, 1, 1)) / div2
 
 	return sum
 }
 
-//доля года между start и end по правилу convention
+// доля года между start и end по правилу convention
 // ACT/365: days / 365
 // ACT/ACT ISDA
 // ACT/ACT (без ISDA) и неизвестное - как ACT/365

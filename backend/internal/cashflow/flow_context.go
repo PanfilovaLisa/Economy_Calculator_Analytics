@@ -1,22 +1,32 @@
 package cashflow
 
 import (
-	"math"
+	"context"
 	"fmt"
+	"math"
 	"time"
 )
 
 type flowContext struct {
-	StartDate             time.Time
-	Remaining             float64
-	DayConvention         string
-	IsDeposit             bool
-	RateAt                func(time.Time) float64
-	schedules             schedules
-	hasSub                bool //true - если есть sub
-	Indices               *indexSeries
-	SubIndices            *indexSeries
-} 
+	StartDate       time.Time
+	Remaining       float64
+	InitialRate     float64
+	DayConvention   string
+	AccruedInterest float64
+	IsDeposit       bool
+	RateAt          func(time.Time) float64
+	schedules       Schedules
+	hasSub          bool
+	SubInitialRate  float64
+	Indices         *indexSeries
+	SubIndices      *indexSeries
+	Behavior        BehaviorModel
+	Curve           CurveProvider
+	ScenarioName    string
+	IndicatorLag    parsedLag
+	SubRepricingFirstEventFlg bool
+	SubIndicatorLag  parsedLag
+}
 
 func (ctx flowContext) Signed(x float64) float64 {
 	if ctx.IsDeposit {
@@ -25,7 +35,12 @@ func (ctx flowContext) Signed(x float64) float64 {
 	return x
 }
 
-func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, error) {
+func prepareBaseContext(
+	reqCtx context.Context,
+	deal Deal,
+	idxProvider IndexProvider,
+	behaviorModel BehaviorModel,
+) (flowContext, error) {
 	if deal.CurrentPrincipalAmt == 0 {
 		return flowContext{}, fmt.Errorf("zero current principal")
 	}
@@ -58,39 +73,127 @@ func prepareContext(deal Deal, indices map[string]indexSeries) (flowContext, err
 	}
 	conv := normalizeDayConvention(deal.DayConvention)
 
+	lag, err := parseLag(deal.IndicatorLagCd)
+	if err != nil {
+		return flowContext{}, err
+	}
+
+	subLag, err := parseLag(deal.SubIndicatorLagCd)
+	if err != nil {
+		return flowContext{}, err
+	}
+
+	subRepricingFirstEventFlg := false
+	if deal.SubRepricingFirstEventFlg != nil {
+		if *deal.SubRepricingFirstEventFlg == 1 {
+			subRepricingFirstEventFlg = true
+		} else if *deal.SubRepricingFirstEventFlg != 0 {
+			return flowContext{}, fmt.Errorf("unknown SubRepricingFirstEventFlg")
+		}
+	}
+
 	var rateSeries *indexSeries
 	var subRateSeries *indexSeries
 	if deal.RateType == RateFloat && deal.BaseIndicator != "" {
-		series, ok := indices[deal.BaseIndicator]
-		if !ok {
-			return flowContext{}, fmt.Errorf("float deal %d: index %q not loaded", deal.DealID, deal.BaseIndicator)
+		if idxProvider == nil {
+			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
+		}
+		histFrom := deal.DealDate
+		if lag.IsNegative {
+			histFrom = lag.Apply(histFrom)
+		}
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.BaseIndicator, histFrom, deal.ReportDate)
+		if err != nil {
+			return flowContext{}, fmt.Errorf("float deal %d: load index %q: %w", deal.DealID, deal.BaseIndicator, err)
 		}
 		rateSeries = &series
 	}
 	if deal.SubRateTypeCd == RateFloat && deal.SubFloatIndicator != "" {
-		series, ok := indices[deal.SubFloatIndicator]
-		if !ok {
-			return flowContext{}, fmt.Errorf("float deal %d: sub index %q not loaded", deal.DealID, deal.SubFloatIndicator)
+		if idxProvider == nil {
+			return flowContext{}, fmt.Errorf("float deal %d: index provider is nil", deal.DealID)
+		}
+		histFrom := deal.DealDate
+		if subLag.IsNegative {
+			histFrom = subLag.Apply(histFrom)
+		}
+		series, err := idxProvider.GetIndexSeries(reqCtx, deal.SubFloatIndicator, histFrom, deal.ReportDate)
+		if err != nil {
+			return flowContext{}, fmt.Errorf("float deal %d: load sub index %q: %w", deal.DealID, deal.SubFloatIndicator, err)
 		}
 		subRateSeries = &series
 	}
 
 	ctx := flowContext{
-		StartDate:             start,
-		Remaining:             remaining,
-		DayConvention:         conv,
-		IsDeposit:             isDeposit,
-		Indices:               rateSeries,
-		SubIndices:            subRateSeries,
+		StartDate:                 start,
+		Remaining:                 remaining,
+		DayConvention:             conv,
+		IsDeposit:                 isDeposit,
+		Indices:                   rateSeries,
+		SubIndices:                subRateSeries,
+		Behavior:                  behaviorModel,
+		IndicatorLag:              lag,
+		SubRepricingFirstEventFlg: subRepricingFirstEventFlg,
+		SubIndicatorLag:           subLag,
 	}
 
-	sched, hasSub, err := buildSchedules(deal, ctx)
+	accruedInterest := 0.0
+	if deal.AccruedInterest != nil && ctx.Signed(*deal.AccruedInterest) > 0 {
+		accruedInterest = ctx.Signed(*deal.AccruedInterest)
+	}
+	ctx.AccruedInterest = accruedInterest
+
+	sched, hasSub, err := buildBaseSchedules(deal, ctx)
 	if err != nil {
 		return flowContext{}, err
 	}
 
 	ctx.schedules = sched
 	ctx.hasSub = hasSub
+	return ctx, nil
+}
+
+func applyScenario(baseCtx flowContext, deal Deal, curve CurveProvider) (flowContext, error) {
+	ctx := baseCtx
+	ctx.Curve = curve
+	if curve != nil {
+		ctx.ScenarioName = curve.GetScenarioName()
+	} else {
+		ctx.ScenarioName = "Baseline"
+	}
+
+	sched, err := buildRepricingSchedules(deal, ctx, baseCtx.schedules)
+	if err != nil {
+		return flowContext{}, err
+	}
+	ctx.schedules = sched
+
+	initialRate := fullRate(deal.InterestRate, deal.BaseIndicatorRate, deal.RateType)
+	initialRate = clampRate(initialRate, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+	switch deal.RateType {
+	case RateFloat:
+		if len(sched.Repricing) > 0 && sched.Repricing[0].Value != -1 {
+			initialRate = sched.Repricing[0].Value
+		}
+	case RateFixed:
+		if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1 {
+			initialRate = sched.FixedSteps[0].Value
+		}
+	}
+
+	var subInitialRate float64
+	if ctx.hasSub {
+		if deal.SubInterestRate != nil {
+			subInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
+		}
+		if deal.SubRateTypeCd == RateFloat {
+			if len(sched.SubRepricing) > 0 && sched.SubRepricing[0].Value != -1 {
+				subInitialRate = sched.SubRepricing[0].Value
+			}
+		}
+	}
+
+	ctx.InitialRate = roundRate(initialRate)
+	ctx.SubInitialRate = roundRate(subInitialRate)
 
 	return ctx, nil
 }

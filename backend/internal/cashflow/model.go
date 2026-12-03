@@ -88,26 +88,29 @@ type Deal struct {
 	SubIndicatorLagCd string `json:"sub_indicator_lag_cd"` // лаг под-индекса
 }
 
+
 type CashFlow struct {
-	DealID     int       `json:"deal_id"`        // ID сделки (для join с Deal)
-	Currency   string    `json:"currency_cd"`    // валюта
-	Discriminator string `json:"discriminator"`  // тип сделки
+	DealID     int       `json:"deal_id"`
+	Scenario   string    `json:"scenario"`
+	Currency   string    `json:"currency_cd"`
+	Discriminator string `json:"discriminator"`
+
 	BehaviorModelCd string `json:"behavior_model_cd"`
 	RateType string `json:"rate_type"`
-	ReportDate    time.Time `json:"report_dttm"` // дата отчёта: от неё считаются платежи
-	PaymentType string `json:"payment_type"` // тип строки: principal/interest/prepayment/close
-	DaysToPayment int       `json:"days_to_payment"` // дней от report_dttm до payment_dttm
-	TimeBucket    string    `json:"time_bucket"`     // бакет (1d/1m/3m/.../30y)
+	ReportDate    time.Time `json:"report_dttm"`
+	PaymentType string `json:"payment_type"`
+	DaysToPayment int       `json:"days_to_payment"`
+	TimeBucket    string    `json:"time_bucket"`
  
-	StartDate     time.Time `json:"start_dttm"`      // начало периода начисления (предыдущая дата платежа)
-	PaymentDate   time.Time `json:"payment_dttm"`    // дата платежа (конец периода)
-	PrincipalAmount  float64 `json:"principal_amt"`    // сумма тела (со знаком: + кредит, − депозит)
-	InterestAmount   float64 `json:"interest_amt"`     // сумма процентов (со знаком)
-	RemainingBalance float64 `json:"remaining_balance"` // остаток на момент события (для interest — до тела, для principal — после), со знаком
+	StartDate     time.Time `json:"start_dttm"`
+	PaymentDate   time.Time `json:"payment_dttm"`
+	PrincipalAmount  float64 `json:"principal_amt"`
+	InterestAmount   float64 `json:"interest_amt"`
+	RemainingBalance float64 `json:"remaining_balance"`
 
-	//оставляю эти поля только для repricing, но впринцепе можно записывать туда просто текущую ставку
-	PrevRate    float64     `json:"prev_rate"`    //поля для repricing, предыдущая ставка 
-	CurrentRate float64     `json:"current_rate"` // новая ставка, верная для всех платежей выше до следующего репрайсинга
+
+	PrevRate    float64     `json:"prev_rate"`
+	CurrentRate float64     `json:"current_rate"`
 
 	SubRateType string `json:"sub_rate_type"`
 	SubInterestAmount float64 `json:"sub_interest_amt"`
@@ -115,9 +118,8 @@ type CashFlow struct {
 	SubCurrentRate float64     `json:"sub_current_rate"`
 }
 
+// Реализация интерфейса valuation.Flow для CashFlow
 
-
-// valuation.Flow для CashFlow
 func (cf CashFlow) GetDealID() int {
 	return cf.DealID
 }
@@ -130,7 +132,10 @@ func (cf CashFlow) GetReportDate() time.Time {
 	return cf.ReportDate
 }
 
-// возвращает полный денежный поток (тело + проценты + sub-проценты)
 func (cf CashFlow) GetPaymentAmount() float64 {
 	return cf.PrincipalAmount + cf.InterestAmount + cf.SubInterestAmount
+}
+
+func (cf CashFlow) GetDaysToPayment() int {
+	return cf.DaysToPayment
 }
