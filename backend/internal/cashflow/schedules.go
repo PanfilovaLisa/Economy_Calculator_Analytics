@@ -15,16 +15,14 @@ func (si ScheduleItem) IsZero() bool {
 	return si.Date.IsZero()
 }
 
-// всегда shedule[0] - accrualStart - !дата начала первого платежа!, далее только даты будущих платежей
 type Schedules struct {
-	//Principal[0] - accrualStartPrincipal - !дата начала последнего прошедшего платежа!, далее только даты будущих платежей
 	Principal       []ScheduleItem
 	PrincipalPeriod string
-	//Interest[0] - accrualStartInterest - !дата начала последнего прошедшего платежа!, далее только даты будущих платежей
-	Interest       []ScheduleItem //у процентов нету value всегда равно 0, кроме InterestDates[0].value = -1
+
+	Interest       []ScheduleItem
 	InterestPeriod string
-	//!в Repricing, FixedSteps может быть несколько платежей в прошлом!
-	Repricing       []ScheduleItem //в Repricing и FixedSteps Value - это ставка на которую меняет в соответствующую дату
+
+	Repricing       []ScheduleItem
 	RepricingPeriod string
 	FixedSteps      []ScheduleItem
 
@@ -34,13 +32,7 @@ type Schedules struct {
 	SubRepricingPeriod string
 }
 
-// собирает все расписания вместе
-// Тело: ManualPrincipalPayment -> RegularPayPeriod -> даты процентов -> [maturity]
-// Проценты: ManualInterestPayment ->  InterestPayPeriod -> даты тела -> [maturity]
-// Если оба пусты -> [maturity] для обоих (не ошибка, просто вырожденный случай)
-// если enddate, то расписание тела = []scheduleItem{{ctx.StartDate, -1}} состоит только из этого так как {deal.MaturityDate, 0} - close payment
-// для процентов и репрайсинга []scheduleItem{{ctx.StartDate, -1}, {deal.MaturityDate, 0}}
-func buildSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
+func buildBaseSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 	principal, pPeriod, err := buildPrincipal(deal, ctx)
 	if err != nil {
 		return Schedules{}, false, err
@@ -75,36 +67,11 @@ func buildSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 		}
 	}
 
-	minAccrualStart := principal[0].Date
-	if interest[0].Date.Before(minAccrualStart) {
-		//минимальная дата из дат: последнего прошлого платежа тела и последнего прошлого платежа процентов
-		// нужно потому, что в репрайсинге важны все даты с начала minAccrualStart, для него не работает контракт sched[0] прошедший в нем прошедших может быть много
-		minAccrualStart = interest[0].Date
-	}
-
-	var fixedRepricing []ScheduleItem
-	var repricing []ScheduleItem
-	var rPeriod string = ""
-	if deal.RateType == RateFloat {
-		repricing, rPeriod, err = buildFloatRepricing(deal, ctx, minAccrualStart)
-		if err != nil {
-			return Schedules{}, false, err
-		}
-	} else {
-		fixedRepricing, err = buildFixedRepricing(deal.MaturityDate, minAccrualStart, deal.RepricingRateFixed)
-		if err != nil {
-			return Schedules{}, false, err
-		}
-	}
-
 	sched := Schedules{
 		Principal:       principal,
 		PrincipalPeriod: pPeriod,
 		Interest:        interest,
 		InterestPeriod:  iPeriod,
-		Repricing:       repricing,
-		RepricingPeriod: rPeriod,
-		FixedSteps:      fixedRepricing,
 	}
 
 	subInterest, subIPeriod, err := buildSubInterest(deal, ctx)
@@ -114,27 +81,51 @@ func buildSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 	if len(subInterest) == 0 {
 		return sched, false, nil
 	}
+
 	sched.SubInterest = subInterest
 	sched.SubInterestPeriod = subIPeriod
-
-	SubMinAccrualStart := principal[0].Date
-	if subInterest[0].Date.Before(SubMinAccrualStart) {
-		SubMinAccrualStart = subInterest[0].Date
-	}
-
-	var subRepricing []ScheduleItem
-	var subRPeriod string
-	if deal.SubRateTypeCd == RateFloat {
-		subRepricing, subRPeriod, err = buildSubFloatRepricing(deal, ctx, SubMinAccrualStart)
-		if err != nil {
-			return Schedules{}, false, err
-		}
-	}
-	sched.SubRepricing = subRepricing
-	sched.SubRepricingPeriod = subRPeriod
-
 	return sched, true, nil
 }
+
+func buildRepricingSchedules(deal Deal, ctx flowContext, base Schedules) (Schedules, error) {
+	sched := base
+
+	minAccrualStart := sched.Principal[0].Date
+	if sched.Interest[0].Date.Before(minAccrualStart) {
+		minAccrualStart = sched.Interest[0].Date
+	}
+
+	if deal.RateType == RateFloat {
+		repricing, rPeriod, err := buildFloatRepricing(deal, ctx, minAccrualStart)
+		if err != nil {
+			return Schedules{}, err
+		}
+		sched.Repricing = repricing
+		sched.RepricingPeriod = rPeriod
+	} else {
+		fixedRepricing, err := buildFixedRepricing(deal.MaturityDate, minAccrualStart, deal.RepricingRateFixed)
+		if err != nil {
+			return Schedules{}, err
+		}
+		sched.FixedSteps = fixedRepricing
+	}
+
+	if ctx.hasSub && deal.SubRateTypeCd == RateFloat {
+		subMinAccrualStart := sched.Principal[0].Date
+		if sched.SubInterest[0].Date.Before(subMinAccrualStart) {
+			subMinAccrualStart = sched.SubInterest[0].Date
+		}
+		subRepricing, subRPeriod, err := buildSubFloatRepricing(deal, ctx, subMinAccrualStart)
+		if err != nil {
+			return Schedules{}, err
+		}
+		sched.SubRepricing = subRepricing
+		sched.SubRepricingPeriod = subRPeriod
+	}
+
+	return sched, nil
+}
+
 
 func filterManual(manual []ScheduleItem, maturity, start time.Time, isRepricing bool) ([]ScheduleItem, error) {
 	dates := make([]ScheduleItem, 0, len(manual)+4)

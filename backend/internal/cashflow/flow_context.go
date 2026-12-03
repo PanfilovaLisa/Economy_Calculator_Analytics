@@ -35,12 +35,11 @@ func (ctx flowContext) Signed(x float64) float64 {
 	return x
 }
 
-func prepareContext(
+func prepareBaseContext(
 	reqCtx context.Context,
 	deal Deal,
 	idxProvider IndexProvider,
 	behaviorModel BehaviorModel,
-	curve CurveProvider,
 ) (flowContext, error) {
 	if deal.CurrentPrincipalAmt == 0 {
 		return flowContext{}, fmt.Errorf("zero current principal")
@@ -86,8 +85,8 @@ func prepareContext(
 
 	subRepricingFirstEventFlg := false
 	if deal.SubRepricingFirstEventFlg != nil {
-		if *deal.SubRepricingFirstEventFlg == 1 { 
-			subRepricingFirstEventFlg = true 
+		if *deal.SubRepricingFirstEventFlg == 1 {
+			subRepricingFirstEventFlg = true
 		} else if *deal.SubRepricingFirstEventFlg != 0 {
 			return flowContext{}, fmt.Errorf("unknown SubRepricingFirstEventFlg")
 		}
@@ -125,17 +124,16 @@ func prepareContext(
 	}
 
 	ctx := flowContext{
-		StartDate:     start,
-		Remaining:     remaining,
-		DayConvention: conv,
-		IsDeposit:     isDeposit,
-		Indices:       rateSeries,
-		SubIndices:    subRateSeries,
-		Behavior:      behaviorModel,
-		Curve:         curve,
-		IndicatorLag: lag,
+		StartDate:                 start,
+		Remaining:                 remaining,
+		DayConvention:             conv,
+		IsDeposit:                 isDeposit,
+		Indices:                   rateSeries,
+		SubIndices:                subRateSeries,
+		Behavior:                  behaviorModel,
+		IndicatorLag:              lag,
 		SubRepricingFirstEventFlg: subRepricingFirstEventFlg,
-		SubIndicatorLag: subLag,
+		SubIndicatorLag:           subLag,
 	}
 
 	accruedInterest := 0.0
@@ -144,15 +142,31 @@ func prepareContext(
 	}
 	ctx.AccruedInterest = accruedInterest
 
-	sched, hasSub, err := buildSchedules(deal, ctx)
+	sched, hasSub, err := buildBaseSchedules(deal, ctx)
 	if err != nil {
 		return flowContext{}, err
 	}
 
 	ctx.schedules = sched
 	ctx.hasSub = hasSub
+	return ctx, nil
+}
 
-	//начальная ставка
+func applyScenario(baseCtx flowContext, deal Deal, curve CurveProvider) (flowContext, error) {
+	ctx := baseCtx
+	ctx.Curve = curve
+	if curve != nil {
+		ctx.ScenarioName = curve.GetScenarioName()
+	} else {
+		ctx.ScenarioName = "Baseline"
+	}
+
+	sched, err := buildRepricingSchedules(deal, ctx, baseCtx.schedules)
+	if err != nil {
+		return flowContext{}, err
+	}
+	ctx.schedules = sched
+
 	initialRate := fullRate(deal.InterestRate, deal.BaseIndicatorRate, deal.RateType)
 	initialRate = clampRate(initialRate, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 	switch deal.RateType {
@@ -166,8 +180,7 @@ func prepareContext(
 		}
 	}
 
-	//начальная ставка для sub
-	var subInitialRate float64 = 0
+	var subInitialRate float64
 	if ctx.hasSub {
 		if deal.SubInterestRate != nil {
 			subInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
@@ -181,12 +194,6 @@ func prepareContext(
 
 	ctx.InitialRate = roundRate(initialRate)
 	ctx.SubInitialRate = roundRate(subInitialRate)
-
-	scenarioName := "Baseline"
-	if curve != nil {
-		scenarioName = curve.GetScenarioName()
-	}
-	ctx.ScenarioName = scenarioName
 
 	return ctx, nil
 }

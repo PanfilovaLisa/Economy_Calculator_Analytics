@@ -37,21 +37,7 @@ func NewCashFlowService(conf *configs.Config) *CashFlowService {
 	}
 }
 
-func (s *CashFlowService) GenerateCashFlows(
-	ctx context.Context,
-	deal Deal,
-	curve CurveProvider,
-	idxProvider IndexProvider,
-) ([]CashFlow, error) {
-	if idxProvider == nil {
-		idxProvider = s.IndexProvider
-	}
-
-	dctx, err := prepareContext(ctx, deal, idxProvider, s.Behavior, curve)
-	if err != nil {
-		return nil, &DealError{DealID: deal.DealID, Err: err}
-	}
-
+func runDiscriminator(deal Deal, dctx flowContext) ([]CashFlow, error) {
 	switch deal.Discriminator {
 	case DiscANN:
 		return generateAnnFlows(deal, dctx)
@@ -80,7 +66,6 @@ type Result struct {
 	TotalPV   float64
 }
 
-// проверяет, зависит ли сделка от сценариев. Зависит, если есть float
 func isScenarioDependent(deal Deal) bool {
 	return deal.RateType == RateFloat || deal.SubRateTypeCd == RateFloat
 }
@@ -126,7 +111,7 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 			for d := range dealsCh {
 				loadedCount.Add(1)
 
-				flowsByScenario, err := s.calcDealScenarios(gctx, d, curves, reqIdxCache)
+				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curves, reqIdxCache)
 				if err != nil {
 					var de *DealError
 					if errors.As(err, &de) {
@@ -156,21 +141,28 @@ func (s *CashFlowService) ProcessPortfolio(ctx context.Context, file io.Reader, 
 	return stats, err
 }
 
-func (s *CashFlowService) calcDealScenarios(
+func (s *CashFlowService) cashflowDealScenarios(
 	ctx context.Context,
 	d Deal,
 	curves CurveSet,
 	idxProvider IndexProvider,
 ) (map[string][]CashFlow, error) {
+	baseCtx, err := prepareBaseContext(ctx, d, idxProvider, s.Behavior)
+	if err != nil {
+		return nil, &DealError{DealID: d.DealID, Err: err}
+	}
+
 	if len(curves) == 0 {
-		flows, err := s.GenerateCashFlows(ctx, d, nil, idxProvider)
+		scenCtx, err := applyScenario(baseCtx, d, nil)
+		if err != nil {
+			return nil, &DealError{DealID: d.DealID, Err: err}
+		}
+		flows, err := runDiscriminator(d, scenCtx)
 		if err != nil {
 			return nil, err
 		}
 		return map[string][]CashFlow{"Baseline": flows}, nil
 	}
-
-	flowsByScenario := make(map[string][]CashFlow, len(curves))
 
 	if !isScenarioDependent(d) {
 		scenName := "Baseline"
@@ -182,15 +174,24 @@ func (s *CashFlowService) calcDealScenarios(
 				break
 			}
 		}
-		flows, err := s.GenerateCashFlows(ctx, d, baseCurve, idxProvider)
+		scenCtx, err := applyScenario(baseCtx, d, baseCurve)
+		if err != nil {
+			return nil, &DealError{DealID: d.DealID, Err: err}
+		}
+		flows, err := runDiscriminator(d, scenCtx)
 		if err != nil {
 			return nil, err
 		}
 		return map[string][]CashFlow{scenName: flows}, nil
 	}
 
+	flowsByScenario := make(map[string][]CashFlow, len(curves))
 	for scenName, curve := range curves {
-		flows, err := s.GenerateCashFlows(ctx, d, curve, idxProvider)
+		scenCtx, err := applyScenario(baseCtx, d, curve)
+		if err != nil {
+			return nil, &DealError{DealID: d.DealID, Err: err}
+		}
+		flows, err := runDiscriminator(d, scenCtx)
 		if err != nil {
 			return nil, err
 		}
