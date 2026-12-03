@@ -14,11 +14,9 @@ var requiredDealCols = []string{
 	"report_dttm", "deal_id", "currency_id", "current_principal_amt",
 }
 
-// StreamDeals читает CSV через bufio.Reader без лишних аллокаций.
 func StreamDeals(ctx context.Context, r io.Reader, out chan<- Deal, maxRowErrs int) (rowErrs []error, err error) {
 	br := bufio.NewReaderSize(r, 1024*1024) // 1 MB
 
-	// Заголовок
 	headerLine, err := br.ReadSlice('\n')
 	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("read header: %w", err)
@@ -35,7 +33,8 @@ func StreamDeals(ctx context.Context, r io.Reader, out chan<- Deal, maxRowErrs i
 		}
 	}
 
-	// Переиспользуемые буферы
+	rec := make([][]byte, 0, len(headers))
+
 	lineNum := 1
 	for {
 		lineNum++
@@ -59,8 +58,7 @@ func StreamDeals(ctx context.Context, r io.Reader, out chan<- Deal, maxRowErrs i
 			continue
 		}
 
-		// Режем по ';' на []byte (без string)
-		rec := bytes.Split(line, []byte{';'})
+		rec = splitBytesBySemicolon(rec, line)
 
 		if len(rec) != len(headers) {
 			if len(rowErrs) < maxRowErrs {
@@ -82,6 +80,18 @@ func StreamDeals(ctx context.Context, r io.Reader, out chan<- Deal, maxRowErrs i
 		}
 	}
 	return rowErrs, nil
+}
+
+func splitBytesBySemicolon(dst [][]byte, line []byte) [][]byte {
+	dst = dst[:0]
+	start := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == ';' {
+			dst = append(dst, line[start:i])
+			start = i + 1
+		}
+	}
+	return append(dst, line[start:])
 }
 
 func dealFromRecordBytes(rec [][]byte, col map[string]int) Deal {
@@ -154,6 +164,7 @@ func dealFromRecordBytes(rec [][]byte, col map[string]int) Deal {
 		SubIndicatorLagCd: string(get("sub_indicator_lag_cd")),
 	}
 }
+
 func parseTimeBytes(b []byte) time.Time {
 	if len(b) < 10 {
 		return time.Time{}
@@ -193,8 +204,21 @@ func parseFloatBytes(b []byte) float64 {
 	if len(b) == 0 {
 		return 0.0
 	}
-	if bytes.IndexByte(b, ',') >= 0 {
-		b = bytes.ReplaceAll(b, []byte{','}, []byte{'.'})
+	if commaIdx := bytes.IndexByte(b, ','); commaIdx >= 0 {
+		var stackBuf [32]byte
+		var tmp []byte
+		if len(b) <= len(stackBuf) {
+			tmp = stackBuf[:len(b)]
+		} else {
+			tmp = make([]byte, len(b))
+		}
+		copy(tmp, b)
+		for i := commaIdx; i < len(tmp); i++ {
+			if tmp[i] == ',' {
+				tmp[i] = '.'
+			}
+		}
+		b = tmp
 	}
 	f, err := strconv.ParseFloat(string(b), 64)
 	if err != nil {
@@ -234,7 +258,6 @@ func parseIntPtrBytes(b []byte) *int {
 }
 
 func parseCodeBytes(b []byte) string {
-	// ToUpper для ASCII
 	res := make([]byte, len(b))
 	for i := 0; i < len(b); i++ {
 		c := b[i]

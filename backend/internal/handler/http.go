@@ -459,3 +459,4 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 		}, http.StatusOK)
 	}
 }
+

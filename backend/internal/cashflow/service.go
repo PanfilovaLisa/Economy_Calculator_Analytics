@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic" 
 	"time"
+	"runtime"
 
 	"analytics/configs"
 
@@ -35,7 +36,10 @@ type CashFlowService struct {
 }
 
 func NewCashFlowService(conf *configs.Config) *CashFlowService {
-	workers := 6
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 4
+	}
 	if conf != nil && conf.Server.Workers > 0 {
 		workers = conf.Server.Workers
 	}
@@ -63,7 +67,6 @@ func runDiscriminator(deal Deal, dctx flowContext) ([]CashFlow, error) {
 	}
 }
 
-// Stats собирает статистику обработки портфеля
 type Stats struct {
 	Loaded        int
 	ReportDate    time.Time
@@ -71,7 +74,6 @@ type Stats struct {
 	RowErrors     int
 	FirstRowError string
 
-	// Тайминги для профилирования
 	TimeParseCSV         time.Duration
 	TimeGenerateCF       time.Duration
 	TimeValuation        time.Duration
@@ -144,6 +146,7 @@ func (s *CashFlowService) ProcessPortfolio(
 			if !hasFirst {
 				firstReportDate = d.ReportDate
 				hasFirst = true
+
 
 				mu.Lock()
 				stats.ReportDate = firstReportDate
