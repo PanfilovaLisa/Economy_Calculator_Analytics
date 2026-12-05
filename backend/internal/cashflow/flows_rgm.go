@@ -127,7 +127,7 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 
 			// Тело = remaining / n = fixedPrincipal
 			principal := fixedPrincipal
-			if remaining - principal < 0 { principal = remaining }
+			if principal > remaining { principal = remaining }
 
 			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
@@ -156,6 +156,13 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				DayConvention:    ctx.DayConvention,
 				Curve:            ctx.Curve,
 			}); prep > 0 {
+				if prep >= remaining {
+					prep = remaining
+					remaining = 0
+					cfs = append(cfs, emitPrepayment(deal, ctx, prevPrincipalDate, ev.Date, prep, remaining, currentRate, subCurrentRate))
+					cfs = append(cfs, emitClose(deal, ctx, ev.Date, ev.Date, 0, remaining, currentRate, subCurrentRate))
+					return cfs, nil
+				}
 				remaining = roundMoney(remaining - prep)
 				cfs = append(cfs, emitPrepayment(deal, ctx, prevPrincipalDate, ev.Date, prep, remaining, currentRate, subCurrentRate))
 

@@ -144,7 +144,7 @@ func actActISDA(start, end time.Time) float64 {
 // доля года между start и end по правилу convention
 // ACT/365: days / 365
 // ACT/ACT ISDA
-// ACT/ACT (без ISDA) и неизвестное - как ACT/365
+// ACT/ACT (без ISDA) и неизвестное - ACT/ACT ISDA
 func YearFraction(start, end time.Time, convention string) float64 {
 	if !end.After(start) {
 		return 0
@@ -158,6 +158,6 @@ func YearFraction(start, end time.Time, convention string) float64 {
 		return actActISDA(start, end)
 
 	default:
-		return float64(daysBetween(start, end)) / 365.0
+		return actActISDA(start, end)
 	}
 }

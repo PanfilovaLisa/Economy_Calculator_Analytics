@@ -7,7 +7,6 @@ import (
 // simple: ручной график (principal_payment) или всё в maturity
 func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	sched := ctx.schedules
-
 	remaining := ctx.Remaining
 
 	hasAccruedInterest := false 
@@ -123,7 +122,6 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			}
 
 			if !fromInterest.IsZero() && !fromInterest.Equal(ev.Date) && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
-				//копим проценты для процентов по старому телу
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
 				accruedInterestForInterest += remaining * rate * yearFrac
@@ -138,13 +136,15 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 
 			var principal float64
 			principal = roundMoney(ev.Value)
-			if principal > remaining {
+			if principal >= remaining {
 				principal = remaining
+				remaining = 0
+				cfs = append(cfs, emitClose(deal, ctx, sched.Principal[it.i - 2].Date, ev.Date, 0, remaining, currentRate, subCurrentRate))
+				return cfs, nil
 			}
 
 			remaining = roundMoney(remaining - principal)
-
-			cfs = append(cfs, emitPrepayment(deal, ctx, sched.Principal[it.i - 2].Date, ev.Date, principal, remaining, currentRate, subCurrentRate))
+			cfs = append(cfs, emitPrincipal(deal, ctx, sched.Principal[it.i - 2].Date, ev.Date, principal, remaining, currentRate, subCurrentRate))
 
 			fromPrincipal = ev.Date
 		}
