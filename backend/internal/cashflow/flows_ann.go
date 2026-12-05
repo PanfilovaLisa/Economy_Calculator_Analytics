@@ -138,8 +138,6 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			accruedSubInterestForInterest = 0
 
 		case EvPrincipal:
-			// Накопленные проценты за интервал тела (от prevPrincipal до ev.Date)
-			// тело зависит от накопленный процентов за период тела, а они зависят от репрайсинга
 			if fromPrincipal.IsZero() && it.i == 1 {
 				fromPrincipal = ev.Date
 				accruedInterestOnPrincipal = 0
@@ -196,7 +194,15 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				DayConvention:    ctx.DayConvention,
 				Curve:            ctx.Curve,
 			}); prep > 0 {
+				if prep >= remaining {
+					prep = remaining
+					remaining = 0
+					cfs = append(cfs, emitPrepayment(deal, ctx, fromPrincipal, ev.Date, prep, remaining, currentRate, subCurrentRate))
+					cfs = append(cfs, emitClose(deal, ctx, ev.Date, ev.Date, 0, remaining, currentRate, subCurrentRate))
+					return cfs, nil
+				}
 				remaining = roundMoney(remaining - prep)
+
 				cfs = append(cfs, emitPrepayment(deal, ctx, fromPrincipal, ev.Date, prep, remaining, currentRate, subCurrentRate))
 
 				remainingPayments := len(sched.Principal) - it.i

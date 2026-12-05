@@ -131,6 +131,9 @@ func filterManual(manual []ScheduleItem, maturity, start time.Time, isRepricing 
 	dates := make([]ScheduleItem, 0, len(manual)+4)
 	prev := ScheduleItem{}
 	for _, item := range manual {
+		if prev == item {
+			continue
+		}
 		if item.Date.After(maturity) {
 			if len(dates) == 0 && !isRepricing {
 				return nil, fmt.Errorf("all payments > maturity")
@@ -175,7 +178,7 @@ func buildPrincipal(deal Deal, ctx flowContext) ([]ScheduleItem, string, error) 
 				return nil, "", fmt.Errorf("principal_payment: %w", err)
 			}
 			if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-				dates[len(dates)-1].Date = deal.MaturityDate
+				dates = append(dates, ScheduleItem{Date: deal.MaturityDate, Value: 0})
 			}
 			dates[len(dates)-1].IsClose = true
 			return dates, "", nil
@@ -217,7 +220,7 @@ func buildInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error) {
 				return nil, "", fmt.Errorf("interest_payment: %w", err)
 			}
 			if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-				dates[len(dates)-1].Date = deal.MaturityDate
+				dates = append(dates, ScheduleItem{Date: deal.MaturityDate, Value: 0})
 			}
 			return dates, "", nil
 		}
@@ -305,7 +308,7 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 		}
 
 		for i := range dates {
-			if deal.BaseIndicatorRate != nil {
+			if deal.BaseIndicatorRate != nil && *deal.BaseIndicatorRate != 0 {
 				if !dates[i].Date.After(deal.ReportDate) && (len(dates) == 1 || (i != len(dates)-1 && dates[i+1].Date.After(deal.ReportDate))) {
 					dates[i].Value = 0
 					raw := deal.InterestRate + *deal.BaseIndicatorRate
@@ -346,7 +349,7 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 
 		//дальше ищем в cbkey ставки которые актуальны на дату и заполняем value
 		for i := range dates {
-			if deal.BaseIndicatorRate != nil {
+			if deal.BaseIndicatorRate != nil && *deal.BaseIndicatorRate != 0  {
 				if !dates[i].Date.After(deal.ReportDate) && (len(dates) == 1 || (i != len(dates)-1 && dates[i+1].Date.After(deal.ReportDate))) {
 					dates[i].Value = 0
 					raw := deal.InterestRate + *deal.BaseIndicatorRate
