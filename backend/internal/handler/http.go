@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math" // <-- ДОБАВЛЕНО
 	"net/http"
 	"sort"
 	"strings"
@@ -34,35 +35,17 @@ var stressScenarios = []string{
 	"Flattener",
 }
 
-type DealValuationResult struct {
-	NPV          map[string]float64
-	NPVByBucket  map[string]map[string]float64
-	DNPV         map[string]float64
-	DNPVByBucket map[string]map[string]float64
-	EC           float64
-}
-
-type ValuationProvider interface {
-	EvaluateDeal(
-		deal cashflow.Deal,
-		flowsByScenario map[string][]cashflow.CashFlow,
-		curves cashflow.CurveSet,
-		includeBuckets bool,
-	) (DealValuationResult, error)
-}
-
 type CashFlowHandlerDeps struct {
-	CashFlowService   *cashflow.CashFlowService
-	ValuationEngine   *valuation.Engine
-	ValuationProvider ValuationProvider
-	Config            *configs.Config
-	Logger            *slog.Logger
-	CurveServiceURL   string // URL сервиса Yield Curves
+	CashFlowService *cashflow.CashFlowService
+	ValuationEngine valuation.DealValuer
+	Config          *configs.Config
+	Logger          *slog.Logger
+	CurveServiceURL string
 }
 
 type CashFlowHandler struct {
 	svc             *cashflow.CashFlowService
-	valProv         ValuationProvider
+	valProv         valuation.DealValuer
 	conf            *configs.Config
 	log             *slog.Logger
 	maxUpload       int64
@@ -75,9 +58,9 @@ func NewCalcHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 		logger = slog.Default()
 	}
 
-	valProv := deps.ValuationProvider
+	valProv := deps.ValuationEngine
 	if valProv == nil {
-		valProv = &defaultValuationStub{}
+		valProv = valuation.NewProvider()
 	}
 
 	curveURL := deps.CurveServiceURL
@@ -104,10 +87,20 @@ func NewCalcHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 }
 
 type calcResponse struct {
-	CurveDate       string          `json:"curve_date"`
-	ScenarioVersion *string         `json:"scenario_version"`
-	Results         []dealResultDTO `json:"results"`
-	Errors          []dealErrorDTO  `json:"errors"`
+	CurveDate       string  `json:"curve_date"`
+	ScenarioVersion *string `json:"scenario_version"`
+
+	Results []dealResultDTO `json:"results,omitempty"`
+	Errors  []dealErrorDTO  `json:"errors,omitempty"`
+
+	SummaryOnly       bool                          `json:"summary_only,omitempty"`
+	DealsLoaded       int                           `json:"deals_loaded,omitempty"`
+	DealsErrors       int                           `json:"deals_errors,omitempty"`
+	TotalNPV          map[string]float64            `json:"total_npv,omitempty"`
+	TotalDNPV         map[string]float64            `json:"total_dnpv,omitempty"`
+	TotalEC           float64                       `json:"total_ec,omitempty"`
+	TotalNPVByBucket  map[string]map[string]float64 `json:"total_npv_by_bucket,omitempty"`
+	TotalDNPVByBucket map[string]map[string]float64 `json:"total_dnpv_by_bucket,omitempty"`
 }
 
 type dealResultDTO struct {
@@ -180,45 +173,57 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 
 		includeCashflow := strings.EqualFold(r.FormValue("include_cashflow"), "true")
 		includeBuckets := strings.EqualFold(r.FormValue("include_buckets"), "true")
+		summaryOnly := strings.EqualFold(r.FormValue("summary_only"), "true")
 
 		h.log.Info("calculate: start",
-			"file", fh.Filename,
-			"size", fh.Size,
+			"file", fh.Filename, "size", fh.Size,
 			"include_cashflow", includeCashflow,
 			"include_buckets", includeBuckets,
+			"summary_only", summaryOnly,
 		)
 
 		loadCurves := func(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
 			if h.curveServiceURL == "" {
-				return cashflow.CurveBatch{
-					Curves: buildFallbackTestCurves(),
-				}, nil
+				return cashflow.CurveBatch{Curves: fallbackTestCurves()}, nil
 			}
-
 			dateStr := reportDate.Format("2006-01-02")
 			fetched, err := curve.FetchAllCurves(ctx, h.curveServiceURL, dateStr)
 			if err != nil {
 				return cashflow.CurveBatch{}, err
 			}
-
 			curves := make(cashflow.CurveSet, len(fetched.Curves))
 			for scenName, cl := range fetched.Curves {
 				curves[scenName] = cl
 			}
-			return cashflow.CurveBatch{
-				Curves:          curves,
-				ScenarioVersion: fetched.ScenarioVersion,
-			}, nil
+			return cashflow.CurveBatch{Curves: curves, ScenarioVersion: fetched.ScenarioVersion}, nil
 		}
 
 		var (
 			mu              sync.Mutex
 			dealsSeen       atomic.Int64
+			dealsLoaded     atomic.Int64
+			dealsErrors     atomic.Int64
 			scenarioVersion *string
 		)
+
+		var totalNPV map[string]float64
+		var totalDNPV map[string]float64
+		var totalNPVByBucket map[string]map[string]float64
+		var totalDNPVByBucket map[string]map[string]float64
+		if summaryOnly {
+			totalNPV = make(map[string]float64)
+			totalDNPV = make(map[string]float64)
+			if includeBuckets {
+				totalNPVByBucket = make(map[string]map[string]float64)
+				totalDNPVByBucket = make(map[string]map[string]float64)
+			}
+		}
+
 		results := make([]dealResultDTO, 0)
 
 		onFlows := func(deal cashflow.Deal, batch cashflow.CurveBatch, flowsByScenario map[string][]cashflow.CashFlow) error {
+			dealsLoaded.Add(1)
+
 			if includeCashflow {
 				if cnt := dealsSeen.Add(1); cnt > maxCashflowDeals {
 					return fmt.Errorf("%w: include_cashflow=true supports at most %d deals", errTooManyCashflowDeals, maxCashflowDeals)
@@ -227,29 +232,56 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 
 			valRes, err := h.valProv.EvaluateDeal(deal, flowsByScenario, batch.Curves, includeBuckets)
 			if err != nil {
+				dealsErrors.Add(1)
 				return &cashflow.DealError{DealID: deal.DealID, Err: err}
 			}
 
-			dto := dealResultDTO{
-				DealID:       deal.DealID,
-				NPV:          valRes.NPV,
-				NPVByBucket:  valRes.NPVByBucket,
-				DNPV:         valRes.DNPV,
-				DNPVByBucket: valRes.DNPVByBucket,
-				EC:           valRes.EC,
-			}
-
-			if includeCashflow {
-				dto.Cashflow = flattenScenarioFlows(flowsByScenario)
-			}
-
 			mu.Lock()
+			defer mu.Unlock()
+
 			if scenarioVersion == nil && batch.ScenarioVersion != nil {
 				scenarioVersion = batch.ScenarioVersion
 			}
-			results = append(results, dto)
-			mu.Unlock()
 
+			if summaryOnly {
+				for scen, npv := range valRes.NPV {
+					totalNPV[scen] += npv
+				}
+				for scen, dnpv := range valRes.DNPV {
+					totalDNPV[scen] += dnpv
+				}
+				if includeBuckets {
+					for scen, buckets := range valRes.NPVByBucket {
+						if totalNPVByBucket[scen] == nil {
+							totalNPVByBucket[scen] = make(map[string]float64)
+						}
+						for b, v := range buckets {
+							totalNPVByBucket[scen][b] += v
+						}
+					}
+					for scen, buckets := range valRes.DNPVByBucket {
+						if totalDNPVByBucket[scen] == nil {
+							totalDNPVByBucket[scen] = make(map[string]float64)
+						}
+						for b, v := range buckets {
+							totalDNPVByBucket[scen][b] += v
+						}
+					}
+				}
+			} else {
+				dto := dealResultDTO{
+					DealID:       deal.DealID,
+					NPV:          valRes.NPV,
+					NPVByBucket:  valRes.NPVByBucket,
+					DNPV:         valRes.DNPV,
+					DNPVByBucket: valRes.DNPVByBucket,
+					EC:           valRes.EC,
+				}
+				if includeCashflow {
+					dto.Cashflow = flattenScenarioFlows(flowsByScenario)
+				}
+				results = append(results, dto)
+			}
 			return nil
 		}
 
@@ -268,21 +300,6 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			return
 		}
 
-		sort.Slice(results, func(i, j int) bool {
-			return results[i].DealID < results[j].DealID
-		})
-
-		errDTOs := make([]dealErrorDTO, 0, len(stats.DealErrors))
-		for _, de := range stats.DealErrors {
-			errDTOs = append(errDTOs, dealErrorDTO{
-				DealID: de.DealID,
-				Error:  de.Err.Error(),
-			})
-		}
-		sort.Slice(errDTOs, func(i, j int) bool {
-			return errDTOs[i].DealID < errDTOs[j].DealID
-		})
-
 		curveDateStr := ""
 		if !stats.ReportDate.IsZero() {
 			curveDateStr = stats.ReportDate.Format("2006-01-02")
@@ -291,13 +308,53 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		h.log.Info("calculate: done",
 			"file", fh.Filename,
 			"curve_date", curveDateStr,
-			"ok", len(results),
-			"errors", len(errDTOs),
-			"parse_time", stats.TimeParseCSV,
-			"cf_time", stats.TimeGenerateCF,
-			"val_time", stats.TimeValuation,
+			"loaded", dealsLoaded.Load(),
+			"errors", dealsErrors.Load(),
+			"summary_only", summaryOnly,
 			"total_time", time.Since(handlerStart),
 		)
+
+		if summaryOnly {
+			for k, v := range totalNPV {
+				totalNPV[k] = valuation.Round2(v)
+			}
+			for k, v := range totalDNPV {
+				totalDNPV[k] = valuation.Round2(v)
+			}
+
+			// ИСПРАВЛЕНИЕ: считаем totalEC как min(totalDNPV)
+			ecMin := math.MaxFloat64
+			for _, dnpv := range totalDNPV {
+				if dnpv < ecMin {
+					ecMin = dnpv
+				}
+			}
+			if ecMin == math.MaxFloat64 {
+				ecMin = 0
+			}
+			totalEC := valuation.Round2(ecMin)
+
+			response.Json(w, calcResponse{
+				CurveDate:         curveDateStr,
+				ScenarioVersion:   scenarioVersion,
+				SummaryOnly:       true,
+				DealsLoaded:       int(dealsLoaded.Load()),
+				DealsErrors:       int(dealsErrors.Load()),
+				TotalNPV:          totalNPV,
+				TotalDNPV:         totalDNPV,
+				TotalEC:           totalEC,
+				TotalNPVByBucket:  totalNPVByBucket,
+				TotalDNPVByBucket: totalDNPVByBucket,
+			}, http.StatusOK)
+			return
+		}
+
+		sort.Slice(results, func(i, j int) bool { return results[i].DealID < results[j].DealID })
+		errDTOs := make([]dealErrorDTO, 0, len(stats.DealErrors))
+		for _, de := range stats.DealErrors {
+			errDTOs = append(errDTOs, dealErrorDTO{DealID: de.DealID, Error: de.Err.Error()})
+		}
+		sort.Slice(errDTOs, func(i, j int) bool { return errDTOs[i].DealID < errDTOs[j].DealID })
 
 		response.Json(w, calcResponse{
 			CurveDate:       curveDateStr,
@@ -367,9 +424,7 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 		loadCurves := func(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
 			if h.curveServiceURL == "" {
 				return cashflow.CurveBatch{
-					Curves: cashflow.CurveSet{
-						baselineScenario: &valuation.ExcelTestCurve{},
-					},
+					Curves: fallbackTestCurves(),
 				}, nil
 			}
 
@@ -459,4 +514,3 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 		}, http.StatusOK)
 	}
 }
-
