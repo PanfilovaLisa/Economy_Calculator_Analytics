@@ -27,7 +27,7 @@ func main() {
 		Addr:              conf.Server.Addr,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
+		ReadTimeout:       900 * time.Second,
 		WriteTimeout:      1600 * time.Second,
 		IdleTimeout:       1600 * time.Second,
 	}
