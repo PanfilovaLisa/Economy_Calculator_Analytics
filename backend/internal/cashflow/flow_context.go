@@ -27,6 +27,7 @@ type flowContext struct {
 	SubRepricingFirstEventFlg bool
 	SubIndicatorLag  parsedLag
 	SkipRepricingEvents bool
+	ReportDateDays int
 }
 
 func (ctx flowContext) Signed(x float64) float64 {
@@ -135,6 +136,7 @@ func prepareBaseContext(
 		IndicatorLag:              lag,
 		SubRepricingFirstEventFlg: subRepricingFirstEventFlg,
 		SubIndicatorLag:           subLag,
+		ReportDateDays: int(deal.ReportDate.Unix() / 86400),
 	}
 
 	accruedInterest := 0.0

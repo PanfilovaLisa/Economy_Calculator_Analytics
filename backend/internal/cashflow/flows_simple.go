@@ -14,14 +14,14 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	prevRate := 0.0
 	currentRate := ctx.InitialRate
 	fromRepricing := time.Time{}
-	fromInterest := time.Time{} // начало текущего процентного интервала, может меняться во время репрайсинга и тела
+	fromInterest := time.Time{}
 	accruedInterestForInterest := 0.0
-	fromPrincipal := time.Time{} // начало текущего интервала тела
+	fromPrincipal := time.Time{}
 
 	SubPrevRate := 0.0
 	subCurrentRate := ctx.SubInitialRate
 	fromSubRepricing := time.Time{}
-	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
+	fromSubInterest := time.Time{}
 	accruedSubInterestForInterest := 0.0 
 
 	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents))
@@ -35,7 +35,6 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				break 
 			}
 			if !fromInterest.IsZero() && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
-				//копим проценты для процентов со старой ставкой
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
 				accruedInterestForInterest += remaining * rate * yearFrac

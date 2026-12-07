@@ -62,10 +62,14 @@ func GetTimeBucket(days int) string {
 	return "30y"
 }
 
+func (ctx flowContext) daysFromReport(to time.Time) int {
+	return int(to.Unix()/86400) - ctx.ReportDateDays
+}
+
 func emitPrincipal(
 	deal Deal, ctx flowContext, from, to time.Time, principal, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
-	days := daysBetween(deal.ReportDate, to)
+	days := ctx.daysFromReport(to)
 	return CashFlow{
 		DealID: deal.DealID,
 		Scenario: ctx.ScenarioName,
@@ -113,7 +117,7 @@ func emitClose(
 func emitInterest(
 	deal Deal, ctx flowContext, from, to time.Time, interest, balanceAfter, curRate, subCurRate float64,
 	) CashFlow {
-	days := daysBetween(deal.ReportDate, to)
+	days := ctx.daysFromReport(to)
 	return CashFlow{
 		DealID: deal.DealID,
 		Scenario: ctx.ScenarioName,
@@ -145,7 +149,7 @@ func emitInterest(
 func emitRepricing(
 	deal Deal, ctx flowContext, from, to time.Time, balance, prevRate, curRate, subCurRate float64,
 	) CashFlow {
-	days := daysBetween(deal.ReportDate, to)
+	days := ctx.daysFromReport(to)
 	return CashFlow{
 		DealID: deal.DealID,
 		Scenario: ctx.ScenarioName,
@@ -177,7 +181,7 @@ func emitRepricing(
 func emitSubInterest(
 	deal Deal, ctx flowContext, from, to time.Time, subInterestAmount, balanceAfter, сurRate, subCurRate float64,
 	) CashFlow {
-	days := daysBetween(deal.ReportDate, to)
+	days := ctx.daysFromReport(to)
 	return CashFlow{
 		DealID: deal.DealID,
 		Scenario: ctx.ScenarioName,
@@ -209,7 +213,7 @@ func emitSubInterest(
 func emitSubRepricing(
 	deal Deal, ctx flowContext, from, to time.Time, balance, сurRate, subPrevRate, subCurRate float64,
 	) CashFlow {
-	days := daysBetween(deal.ReportDate, to)
+	days := ctx.daysFromReport(to)
 	return CashFlow{
 		DealID: deal.DealID,
 		Scenario: ctx.ScenarioName,

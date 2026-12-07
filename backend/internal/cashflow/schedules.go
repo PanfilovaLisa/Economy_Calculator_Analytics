@@ -252,24 +252,37 @@ func filterManual(manual []ScheduleItem, maturity, start time.Time, isRepricing 
 			}
 			break
 		}
-		if !item.Date.Before(start) {
-			if len(dates) == 0 {
-				if isRepricing {
-					if prev.IsZero() {
-						dates = append(dates, ScheduleItem{Date: start, Value: -1})
-					} else {
-						dates = append(dates, prev)
-					}
+		if item.Date.Before(start) {
+			prev = item
+			continue
+		}
+
+		if len(dates) == 0 {
+			if item.Date.Equal(start) {
+				if !isRepricing {
+					item.Value = -1
+				}
+				dates = append(dates, item)
+				prev = item
+				continue
+			}
+
+			if isRepricing {
+				if prev.IsZero() {
+					dates = append(dates, ScheduleItem{Date: start, Value: -1})
 				} else {
-					if prev.IsZero() {
-						dates = append(dates, ScheduleItem{Date: start, Value: -1})
-					} else {
-						dates = append(dates, ScheduleItem{Date: prev.Date, Value: -1})
-					}
+					dates = append(dates, prev)
+				}
+			} else {
+				if prev.IsZero() {
+					dates = append(dates, ScheduleItem{Date: start, Value: -1})
+				} else {
+					dates = append(dates, ScheduleItem{Date: prev.Date, Value: -1})
 				}
 			}
-			dates = append(dates, item)
 		}
+
+		dates = append(dates, item)
 		prev = item
 	}
 	return dates, nil

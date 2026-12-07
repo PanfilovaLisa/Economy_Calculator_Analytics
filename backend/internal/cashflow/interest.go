@@ -85,8 +85,11 @@ func civilDays(y int, m time.Month, d int) int {
 	return era*146097 + doe - 719468
 }
 
-// daysBetween возвращает точное число календарных дней между a и b
 func daysBetween(a, b time.Time) int {
+	if a.Location() == time.UTC && b.Location() == time.UTC {
+		const secPerDay = 86400
+		return int(b.Unix()/secPerDay - a.Unix()/secPerDay)
+	}
 	ya, ma, da := a.Date()
 	yb, mb, db := b.Date()
 	return civilDays(yb, mb, db) - civilDays(ya, ma, da)
@@ -99,6 +102,24 @@ func isLeapYear(y int) bool {
 
 // доля года по ACT/ACT ISDA
 func actActISDA(start, end time.Time) float64 {
+	if start.Location() == time.UTC && end.Location() == time.UTC {
+		const secPerDay = 86400
+		d1 := int(start.Unix() / secPerDay)
+		d2 := int(end.Unix() / secPerDay)
+		if d2 <= d1 {
+			return 0
+		}
+		ys := start.Year()
+		ye := end.Year()
+		if ys == ye {
+			div := 365.0
+			if isLeapYear(ys) {
+				div = 366.0
+			}
+			return float64(d2-d1) / div
+		}
+	}
+
 	ys, ms, ds := start.Date()
 	ye, me, de := end.Date()
 
