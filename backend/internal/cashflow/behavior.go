@@ -10,36 +10,6 @@ type CurveProvider interface {
 	GetDiscountFactor(targetTenor float64) (float64, error)
 }
 
-// вычисляет подразумеваемую форвардную ставку на период [from, to]
-func forwardRateFromCurve(curve CurveProvider, reportDate, from, to time.Time, conv string) (float64, bool) {
-	if curve == nil {
-		return 0, false
-	}
-	tau := YearFraction(from, to, conv)
-	if tau <= 0 {
-		return 0, false
-	}
-
-	t1 := YearFraction(reportDate, from, conv)
-	t2 := YearFraction(reportDate, to, conv)
-
-	df1 := 1.0
-	if t1 > 0 {
-		var err error
-		df1, err = curve.GetDiscountFactor(t1)
-		if err != nil || df1 <= 0 {
-			return 0, false
-		}
-	}
-
-	df2, err := curve.GetDiscountFactor(t2)
-	if err != nil || df2 <= 0 {
-		return 0, false
-	}
-
-	return (df1/df2 - 1.0) / tau, true
-}
-
 type PrepaymentInput struct {
 	Deal             Deal
 	CurrentRate      float64

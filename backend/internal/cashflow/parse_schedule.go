@@ -8,23 +8,6 @@ import (
 	"time"
 )
 
-// из расписания тела делает расписание для процентов
-func principalToInterest(principal []ScheduleItem) []ScheduleItem {
-	if principal == nil {
-		return nil
-	}
-
-	interest := make([]ScheduleItem, 0, len(principal))
-	prev := time.Time{}
-	for _, item := range principal {
-		if prev != item.Date {
-			interest = append(interest, ScheduleItem{Date: item.Date, Value: 0})
-			prev = item.Date
-		}
-	}
-	return interest
-}
-
 func nextField(s string) (field, rest string, ok bool) {
 	i := 0
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {

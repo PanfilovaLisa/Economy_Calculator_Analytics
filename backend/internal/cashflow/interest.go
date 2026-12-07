@@ -1,10 +1,7 @@
 package cashflow
 
 import (
-	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -25,7 +22,6 @@ func fullRate(interestRate float64, indicatorRate *float64, rateType string) flo
 	return interestRate
 }
 
-// применяет cap/floor к ставке
 func clampRate(rate float64, capLimit, floorLimit *float64) float64 {
 	if capLimit != nil && rate > *capLimit {
 		rate = *capLimit
@@ -34,38 +30,6 @@ func clampRate(rate float64, capLimit, floorLimit *float64) float64 {
 		rate = *floorLimit
 	}
 	return rate
-}
-
-func periodsPerYear(period string) (float64, error) {
-	if period == "ENDDATE" {
-		return 0, nil
-	}
-
-	switch {
-	case strings.HasSuffix(period, "D"):
-		n, _ := strconv.Atoi(strings.TrimSuffix(period, "D"))
-		if n <= 0 {
-			return 0, fmt.Errorf("unknown period %q", period)
-		}
-		return 365.0 / float64(n), nil
-	case strings.HasSuffix(period, "M"):
-		n, _ := strconv.Atoi(strings.TrimSuffix(period, "M"))
-		if n <= 0 {
-			return 0, fmt.Errorf("unknown period %q", period)
-		}
-		return 12.0 / float64(n), nil
-	case strings.HasSuffix(period, "Y"):
-		n, _ := strconv.Atoi(strings.TrimSuffix(period, "Y"))
-		if n <= 0 {
-			return 0, fmt.Errorf("unknown period %q", period)
-		}
-		return 1.0 / float64(n), nil
-	default:
-		if period == "" {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("unknown period %q", period)
-	}
 }
 
 // переводит календарную дату (y, m, d) в порядковый номер дня (алгоритм Говарда Хиннанта)

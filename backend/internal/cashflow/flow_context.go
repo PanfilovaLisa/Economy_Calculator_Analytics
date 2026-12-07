@@ -14,7 +14,6 @@ type flowContext struct {
 	DayConvention   string
 	AccruedInterest float64
 	IsDeposit       bool
-	RateAt          func(time.Time) float64
 	schedules       Schedules
 	hasSub          bool
 	SubInitialRate  float64

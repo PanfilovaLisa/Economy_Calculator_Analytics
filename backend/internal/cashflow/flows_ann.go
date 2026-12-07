@@ -236,13 +236,18 @@ func calcAnnuityPMT(principal, annualRate float64, n int, period string) (float6
 		return 0, fmt.Errorf("calcAnnuityPMT: n must be > 0, got %d", n)
 	}
 
-	ppy, err := periodsPerYear(period)
+	p, err := parsePeriod(period)
 	if err != nil {
 		return 0, fmt.Errorf("calcAnnuityPMT: %w", err)
 	}
+	ppy := p.periodsPerYear()
 
 	if annualRate == 0 {
 		return principal / float64(n), nil
+	}
+
+	if ppy <= 0 {
+		return 0, fmt.Errorf("calcAnnuityPMT: unsupported period %q", period)
 	}
 
 	r := annualRate / ppy

@@ -52,6 +52,7 @@ type CashFlowHandler struct {
 	log             *slog.Logger
 	maxUpload       int64
 	curveServiceURL string
+	outputDir       string
 }
 
 func NewCalcHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
@@ -70,6 +71,11 @@ func NewCalcHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 		curveURL = deps.Config.Curve.ServiceURL
 	}
 
+	outputDir := "../output"
+	if deps.Config != nil && deps.Config.Output.Dir != "" {
+		outputDir = deps.Config.Output.Dir
+	}
+
 	h := &CashFlowHandler{
 		svc:             deps.CashFlowService,
 		valProv:         valProv,
@@ -77,6 +83,7 @@ func NewCalcHandler(router *http.ServeMux, deps CashFlowHandlerDeps) {
 		log:             logger,
 		maxUpload:       1 << 30,
 		curveServiceURL: curveURL,
+		outputDir:       outputDir,
 	}
 	if deps.Config != nil && deps.Config.Server.MaxUploadBytes > 0 {
 		h.maxUpload = deps.Config.Server.MaxUploadBytes
@@ -96,8 +103,8 @@ type calcResponse struct {
 	Errors  []dealErrorDTO  `json:"errors,omitempty"`
 
 	SummaryOnly       bool                          `json:"summary_only,omitempty"`
-	DealsLoaded       int                           `json:"deals_loaded,omitempty"`
-	DealsErrors       int                           `json:"deals_errors,omitempty"`
+	DealsLoaded       int                           `json:"deals_loaded"`
+	DealsErrors       int                           `json:"deals_errors"`
 	TotalNPV          map[string]float64            `json:"total_npv,omitempty"`
 	TotalDNPV         map[string]float64            `json:"total_dnpv,omitempty"`
 	TotalEC           float64                       `json:"total_ec,omitempty"`
@@ -139,6 +146,27 @@ var (
 	errTooManyCashflowDeals = errors.New("too many deals for include_cashflow=true")
 	errTooManyDetailedDeals = errors.New("too many deals for detailed per-deal response")
 )
+
+func (h *CashFlowHandler) loadCurves(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
+	if h.curveServiceURL == "" {
+		return cashflow.CurveBatch{Curves: fallbackTestCurves()}, nil
+	}
+
+	dateStr := reportDate.Format("2006-01-02")
+	fetched, err := curve.FetchAllCurves(ctx, h.curveServiceURL, dateStr)
+	if err != nil {
+		return cashflow.CurveBatch{}, err
+	}
+
+	curves := make(cashflow.CurveSet, len(fetched.Curves))
+	for scenName, cl := range fetched.Curves {
+		curves[scenName] = cl
+	}
+	return cashflow.CurveBatch{
+		Curves:          curves,
+		ScenarioVersion: fetched.ScenarioVersion,
+	}, nil
+}
 
 func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -186,35 +214,15 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		}
 
 		h.log.Info("calculate: start",
-			"file", fh.Filename, "size", fh.Size,
+			"file", fh.Filename,
+			"size", fh.Size,
 			"include_cashflow", includeCashflow,
 			"include_buckets", includeBuckets,
 			"summary_only", summaryOnly,
 		)
 
-		var curveLoadTime time.Duration
-		loadCurves := func(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
-			t0 := time.Now()
-			defer func() { curveLoadTime = time.Since(t0) }()
-
-			if h.curveServiceURL == "" {
-				return cashflow.CurveBatch{Curves: fallbackTestCurves()}, nil
-			}
-			dateStr := reportDate.Format("2006-01-02")
-			fetched, err := curve.FetchAllCurves(ctx, h.curveServiceURL, dateStr)
-			if err != nil {
-				return cashflow.CurveBatch{}, err
-			}
-			curves := make(cashflow.CurveSet, len(fetched.Curves))
-			for scenName, cl := range fetched.Curves {
-				curves[scenName] = cl
-			}
-			return cashflow.CurveBatch{Curves: curves, ScenarioVersion: fetched.ScenarioVersion}, nil
-		}
-
 		var (
 			mu              sync.Mutex
-			dealsSeen       atomic.Int64
 			dealsLoaded     atomic.Int64
 			dealsErrors     atomic.Int64
 			scenarioVersion *string
@@ -236,11 +244,21 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		results := make([]dealResultDTO, 0)
 
 		onFlows := func(deal cashflow.Deal, batch cashflow.CurveBatch, flowsByScenario map[string][]cashflow.CashFlow) error {
-			dealsLoaded.Add(1)
+			cnt := dealsLoaded.Add(1)
 
-			if includeCashflow {
-				if cnt := dealsSeen.Add(1); cnt > maxCashflowDeals {
-					return fmt.Errorf("%w: include_cashflow=true supports at most %d deals", errTooManyCashflowDeals, maxCashflowDeals)
+			if includeCashflow && cnt > maxCashflowDeals {
+				return fmt.Errorf("%w: include_cashflow=true supports at most %d deals (use POST /cashflow/csv for large portfolios)",
+					errTooManyCashflowDeals, maxCashflowDeals)
+			}
+
+			if !summaryOnly {
+				if includeBuckets && cnt > maxDetailedBucketDeals {
+					return fmt.Errorf("%w: include_buckets=true without summary_only=true supports at most %d deals (pass summary_only=true)",
+						errTooManyDetailedDeals, maxDetailedBucketDeals)
+				}
+				if !includeBuckets && cnt > maxDetailedDeals {
+					return fmt.Errorf("%w: detailed response supports at most %d deals (pass summary_only=true)",
+						errTooManyDetailedDeals, maxDetailedDeals)
 				}
 			}
 
@@ -299,14 +317,14 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			return nil
 		}
 
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows, !includeCashflow)
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, h.loadCurves, onFlows, !includeCashflow)
 		if err != nil {
 			var curveErr *curve.CurveNotAvailableError
 			if errors.As(err, &curveErr) {
 				response.Json(w, map[string]string{"error": curveErr.Error()}, http.StatusServiceUnavailable)
 				return
 			}
-			if errors.Is(err, errTooManyCashflowDeals) {
+			if errors.Is(err, errTooManyCashflowDeals) || errors.Is(err, errTooManyDetailedDeals) {
 				response.Json(w, map[string]string{"error": err.Error()}, http.StatusRequestEntityTooLarge)
 				return
 			}
@@ -319,16 +337,15 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			curveDateStr = stats.ReportDate.Format("2006-01-02")
 		}
 
+		totalLoaded := int(dealsLoaded.Load())
+		totalErrs := int(dealsErrors.Load()) + len(stats.DealErrors)
+
 		h.log.Info("calculate: done",
 			"file", fh.Filename,
 			"curve_date", curveDateStr,
-			"loaded", dealsLoaded.Load(),
-			"errors", dealsErrors.Load(),
+			"loaded", totalLoaded,
+			"errors", totalErrs,
 			"summary_only", summaryOnly,
-			"parse_csv", stats.TimeParseCSV.Round(time.Millisecond).String(),
-			"load_curves", curveLoadTime.Round(time.Millisecond).String(),
-			"workers_cf_cpu", stats.TimeGenerateCF.Round(time.Millisecond).String(),
-			"workers_val_cpu", stats.TimeValuation.Round(time.Millisecond).String(),
 			"total_time", time.Since(handlerStart).Round(time.Millisecond).String(),
 		)
 
@@ -338,6 +355,16 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			}
 			for k, v := range totalDNPV {
 				totalDNPV[k] = valuation.Round2(v)
+			}
+			for scen, buckets := range totalNPVByBucket {
+				for b, v := range buckets {
+					totalNPVByBucket[scen][b] = valuation.Round2(v)
+				}
+			}
+			for scen, buckets := range totalDNPVByBucket {
+				for b, v := range buckets {
+					totalDNPVByBucket[scen][b] = valuation.Round2(v)
+				}
 			}
 
 			ecMin := math.MaxFloat64
@@ -355,8 +382,8 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 				CurveDate:         curveDateStr,
 				ScenarioVersion:   scenarioVersion,
 				SummaryOnly:       true,
-				DealsLoaded:       int(dealsLoaded.Load()),
-				DealsErrors:       int(dealsErrors.Load()),
+				DealsLoaded:       totalLoaded,
+				DealsErrors:       totalErrs,
 				TotalNPV:          totalNPV,
 				TotalDNPV:         totalDNPV,
 				TotalEC:           totalEC,
@@ -376,6 +403,8 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		response.Json(w, calcResponse{
 			CurveDate:       curveDateStr,
 			ScenarioVersion: scenarioVersion,
+			DealsLoaded:     totalLoaded,
+			DealsErrors:     totalErrs,
 			Results:         results,
 			Errors:          errDTOs,
 		}, http.StatusOK)
@@ -402,6 +431,8 @@ func flattenScenarioFlows(flowsByScenario map[string][]cashflow.CashFlow) []cash
 
 func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		handlerStart := time.Now()
+
 		ct := r.Header.Get("Content-Type")
 		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "multipart/form-data") {
 			response.Json(w, map[string]string{"error": "unsupported Content-Type: expected multipart/form-data"}, http.StatusUnsupportedMediaType)
@@ -429,36 +460,18 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 		}
 		defer file.Close()
 
+		if fh.Size > h.maxUpload {
+			response.Json(w, map[string]string{"error": "file too large"}, http.StatusRequestEntityTooLarge)
+			return
+		}
+
 		h.log.Info("cashflow_csv: start", "file", fh.Filename, "size", fh.Size)
 
-		csvWriter, err := csv.NewCSVWriter("../output", fh.Filename)
+		csvWriter, err := csv.NewCSVWriter(h.outputDir, fh.Filename)
 		if err != nil {
 			h.log.Error("init csv writer failed", "err", err)
 			response.Json(w, map[string]string{"error": "internal error"}, http.StatusInternalServerError)
 			return
-		}
-
-		loadCurves := func(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
-			if h.curveServiceURL == "" {
-				return cashflow.CurveBatch{
-					Curves: fallbackTestCurves(),
-				}, nil
-			}
-
-			dateStr := reportDate.Format("2006-01-02")
-			fetched, err := curve.FetchAllCurves(ctx, h.curveServiceURL, dateStr)
-			if err != nil {
-				return cashflow.CurveBatch{}, err
-			}
-
-			curves := make(cashflow.CurveSet, len(fetched.Curves))
-			for scenName, cl := range fetched.Curves {
-				curves[scenName] = cl
-			}
-			return cashflow.CurveBatch{
-				Curves:          curves,
-				ScenarioVersion: fetched.ScenarioVersion,
-			}, nil
 		}
 
 		var (
@@ -485,7 +498,7 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 			return nil
 		}
 
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows, false)
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, h.loadCurves, onFlows, false)
 		if err != nil {
 			_ = csvWriter.Close()
 			var curveErr *curve.CurveNotAvailableError
@@ -518,6 +531,7 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 			"loaded", stats.Loaded,
 			"rows", totalRows,
 			"deal_errors", len(stats.DealErrors),
+			"total_time", time.Since(handlerStart).Round(time.Millisecond).String(),
 		)
 
 		response.Json(w, map[string]any{
