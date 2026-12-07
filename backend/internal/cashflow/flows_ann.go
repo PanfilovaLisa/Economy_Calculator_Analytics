@@ -37,7 +37,7 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
 	accruedSubInterestForInterest := 0.0 
 
-	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd))
+	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents))
 
 	it := newEventIter(sched, deal.RateType)
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {
@@ -74,7 +74,7 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				pmt = roundMoney(pmt)
 			}
 
-			if !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
 				cfs = append(cfs, emitRepricing(deal, ctx, fromRepricing, ev.Date, remaining, prevRate, currentRate, subCurrentRate))
 			}
 
@@ -116,7 +116,7 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			SubPrevRate = subCurrentRate
 			subCurrentRate = roundRate(ev.Value)
 
-			if !fromSubRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromSubRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
 				cfs = append(cfs, emitSubRepricing(deal, ctx, fromSubRepricing, ev.Date, remaining, currentRate, SubPrevRate, subCurrentRate))
 			}
 

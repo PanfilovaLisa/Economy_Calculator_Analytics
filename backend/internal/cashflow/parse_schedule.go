@@ -202,12 +202,15 @@ func (p parsedPeriod) estimateCap(start, maturity time.Time) int {
 }
 
 // оценивает примерное число элементов графика между start и maturity
-func estimateSchedulesCap(s Schedules, bm string) int {
-	lenScheds := len(s.Principal) + len(s.Interest) + len(s.Repricing) + len(s.FixedSteps) + len(s.SubInterest) + len(s.SubRepricing)
-	if (bm != "") {
-		lenScheds += len(s.Principal)
-	}
-	return lenScheds + 10
+func estimateSchedulesCap(s Schedules, bm string, skipRepricing bool) int {
+    lenScheds := len(s.Principal) + len(s.Interest) + len(s.SubInterest)
+    if !skipRepricing {
+        lenScheds += len(s.Repricing) + len(s.FixedSteps) + len(s.SubRepricing)
+    }
+    if bm != "" {
+        lenScheds += len(s.Principal)
+    }
+    return lenScheds + 10
 }
 
 type parsedLag struct {

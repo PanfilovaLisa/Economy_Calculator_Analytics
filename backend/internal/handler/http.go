@@ -299,7 +299,7 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			return nil
 		}
 
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows)
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows, !includeCashflow)
 		if err != nil {
 			var curveErr *curve.CurveNotAvailableError
 			if errors.As(err, &curveErr) {
@@ -485,7 +485,7 @@ func (h *CashFlowHandler) ExportCashFlowCSV() http.HandlerFunc {
 			return nil
 		}
 
-		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows)
+		stats, err := h.svc.ProcessPortfolio(r.Context(), file, loadCurves, onFlows, false)
 		if err != nil {
 			_ = csvWriter.Close()
 			var curveErr *curve.CurveNotAvailableError

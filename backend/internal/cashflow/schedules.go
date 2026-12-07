@@ -12,6 +12,11 @@ type ScheduleItem struct {
 	EndDate time.Time
 	Value   float64
 	IsClose bool
+
+	fwdT1     float64
+	fwdT2     float64
+	fwdInvTau float64
+	hasFwdPre bool
 }
 
 func (si ScheduleItem) IsZero() bool {
@@ -198,14 +203,36 @@ func fillScenarioFloatRepricing(
 		if base[i].Value != futureRepricingMarker {
 			continue
 		}
-		fixingStart := lag.Apply(base[i].Date)
-		fixingEnd := lag.Apply(base[i].EndDate)
 
-		fwd, ok := forwardRateFromCurve(ctx.Curve, reportDate, fixingStart, fixingEnd, ctx.DayConvention)
-		if !ok {
-			return nil, fmt.Errorf("failed to calculate forward rate for [%s .. %s]",
-				fixingStart.Format("2006-01-02"), fixingEnd.Format("2006-01-02"))
+		if !base[i].hasFwdPre {
+			fixingStart := lag.Apply(base[i].Date)
+			fixingEnd := lag.Apply(base[i].EndDate)
+			tau := YearFraction(fixingStart, fixingEnd, ctx.DayConvention)
+			if tau <= 0 {
+				return nil, fmt.Errorf("failed to calculate forward rate for [%s .. %s]",
+					fixingStart.Format("2006-01-02"), fixingEnd.Format("2006-01-02"))
+			}
+			base[i].fwdT1 = YearFraction(reportDate, fixingStart, ctx.DayConvention)
+			base[i].fwdT2 = YearFraction(reportDate, fixingEnd, ctx.DayConvention)
+			base[i].fwdInvTau = 1.0 / tau
+			base[i].hasFwdPre = true
 		}
+
+		df1 := 1.0
+		if base[i].fwdT1 > 0 {
+			var err error
+			df1, err = ctx.Curve.GetDiscountFactor(base[i].fwdT1)
+			if err != nil || df1 <= 0 {
+				return nil, fmt.Errorf("failed to get df1 at t=%v", base[i].fwdT1)
+			}
+		}
+
+		df2, err := ctx.Curve.GetDiscountFactor(base[i].fwdT2)
+		if err != nil || df2 <= 0 {
+			return nil, fmt.Errorf("failed to get df2 at t=%v", base[i].fwdT2)
+		}
+
+		fwd := (df1/df2 - 1.0) * base[i].fwdInvTau
 		raw := margin + fwd*coefIdx
 		work[i].Value = clampRate(raw, capRate, floorRate)
 	}

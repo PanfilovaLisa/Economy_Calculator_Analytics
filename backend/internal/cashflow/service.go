@@ -95,6 +95,7 @@ func (s *CashFlowService) ProcessPortfolio(
 	file io.Reader,
 	loadCurves CurveLoader,
 	onFlows FlowHandler,
+	skipRepricingEvents bool,
 ) (Stats, error) {
 	startAll := time.Now()
 	var (
@@ -200,7 +201,7 @@ func (s *CashFlowService) ProcessPortfolio(
 				batchMu.RUnlock()
 
 				startGen := time.Now()
-				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curBatch.Curves, reqIdxCache)
+				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curBatch.Curves, reqIdxCache, skipRepricingEvents)
 				timeGenerateCF.Add(int64(time.Since(startGen)))
 
 				if err != nil {
@@ -245,11 +246,13 @@ func (s *CashFlowService) cashflowDealScenarios(
 	d Deal,
 	curves CurveSet,
 	idxProvider IndexProvider,
+	skipRepricingEvents bool,
 ) (map[string][]CashFlow, error) {
 	baseCtx, err := prepareBaseContext(ctx, d, idxProvider, s.Behavior)
 	if err != nil {
 		return nil, &DealError{DealID: d.DealID, Err: err}
 	}
+	baseCtx.SkipRepricingEvents = skipRepricingEvents
 
 	workSched := baseCtx.schedules
 	if hasFutureRepricing(baseCtx.schedules.Repricing) {

@@ -26,6 +26,7 @@ type flowContext struct {
 	IndicatorLag    parsedLag
 	SubRepricingFirstEventFlg bool
 	SubIndicatorLag  parsedLag
+	SkipRepricingEvents bool
 }
 
 func (ctx flowContext) Signed(x float64) float64 {
