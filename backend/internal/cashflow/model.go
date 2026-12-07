@@ -1,6 +1,9 @@
 package cashflow
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Типы строк в выходном CashFlow
 const (
@@ -118,7 +121,20 @@ type CashFlow struct {
 	SubCurrentRate float64     `json:"sub_current_rate"`
 }
 
-// Реализация интерфейса valuation.Flow для CashFlow
+func (cf CashFlow) MarshalJSON() ([]byte, error) {
+	type Alias CashFlow
+	return json.Marshal(&struct {
+		Alias
+		ReportDate  string `json:"report_dttm"`
+		StartDate   string `json:"start_dttm"`
+		PaymentDate string `json:"payment_dttm"`
+	}{
+		Alias:       Alias(cf),
+		ReportDate:  cf.ReportDate.Format("2006-01-02"),
+		StartDate:   cf.StartDate.Format("2006-01-02"),
+		PaymentDate: cf.PaymentDate.Format("2006-01-02"),
+	})
+}
 
 func (cf CashFlow) GetDealID() int {
 	return cf.DealID

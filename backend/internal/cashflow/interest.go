@@ -68,18 +68,6 @@ func periodsPerYear(period string) (float64, error) {
 	}
 }
 
-// число дат тела (без accrualStart) >= t
-// Используется для recast PMT на дате репрайсинга: сколько платежей тела осталось
-func countPrincipalAfter(principal []ScheduleItem, t time.Time) int {
-	cnt := 0
-	for idx := 1; idx < len(principal); idx++ { // 0-й - accrualStart, пропускаем
-		if !principal[idx].Date.Before(t) {
-			cnt++
-		}
-	}
-	return cnt
-}
-
 // переводит календарную дату (y, m, d) в порядковый номер дня (алгоритм Говарда Хиннанта)
 func civilDays(y int, m time.Month, d int) int {
 	month := int(m)

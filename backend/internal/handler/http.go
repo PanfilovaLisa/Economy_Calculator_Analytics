@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math" // <-- ДОБАВЛЕНО
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -22,8 +22,10 @@ import (
 )
 
 const (
-	baselineScenario = "Baseline"
-	maxCashflowDeals = 100
+	baselineScenario       = "Baseline"
+	maxCashflowDeals       = 100
+	maxDetailedDeals       = 10000
+	maxDetailedBucketDeals = 2000
 )
 
 var stressScenarios = []string{
@@ -133,7 +135,10 @@ func (h *CashFlowHandler) Scenarios() http.HandlerFunc {
 	}
 }
 
-var errTooManyCashflowDeals = errors.New("too many deals for include_cashflow=true")
+var (
+	errTooManyCashflowDeals = errors.New("too many deals for include_cashflow=true")
+	errTooManyDetailedDeals = errors.New("too many deals for detailed per-deal response")
+)
 
 func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +180,11 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		includeBuckets := strings.EqualFold(r.FormValue("include_buckets"), "true")
 		summaryOnly := strings.EqualFold(r.FormValue("summary_only"), "true")
 
+		if summaryOnly && includeCashflow {
+			response.Json(w, map[string]string{"error": "include_cashflow cannot be used with summary_only=true"}, http.StatusBadRequest)
+			return
+		}
+
 		h.log.Info("calculate: start",
 			"file", fh.Filename, "size", fh.Size,
 			"include_cashflow", includeCashflow,
@@ -182,7 +192,11 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			"summary_only", summaryOnly,
 		)
 
+		var curveLoadTime time.Duration
 		loadCurves := func(ctx context.Context, reportDate time.Time) (cashflow.CurveBatch, error) {
+			t0 := time.Now()
+			defer func() { curveLoadTime = time.Since(t0) }()
+
 			if h.curveServiceURL == "" {
 				return cashflow.CurveBatch{Curves: fallbackTestCurves()}, nil
 			}
@@ -311,7 +325,11 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			"loaded", dealsLoaded.Load(),
 			"errors", dealsErrors.Load(),
 			"summary_only", summaryOnly,
-			"total_time", time.Since(handlerStart),
+			"parse_csv", stats.TimeParseCSV.Round(time.Millisecond).String(),
+			"load_curves", curveLoadTime.Round(time.Millisecond).String(),
+			"workers_cf_cpu", stats.TimeGenerateCF.Round(time.Millisecond).String(),
+			"workers_val_cpu", stats.TimeValuation.Round(time.Millisecond).String(),
+			"total_time", time.Since(handlerStart).Round(time.Millisecond).String(),
 		)
 
 		if summaryOnly {
@@ -322,7 +340,6 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 				totalDNPV[k] = valuation.Round2(v)
 			}
 
-			// ИСПРАВЛЕНИЕ: считаем totalEC как min(totalDNPV)
 			ecMin := math.MaxFloat64
 			for _, dnpv := range totalDNPV {
 				if dnpv < ecMin {

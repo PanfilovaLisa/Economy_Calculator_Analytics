@@ -9,6 +9,7 @@ import (
 	"sync/atomic" 
 	"time"
 	"runtime"
+	"slices"
 
 	"analytics/configs"
 
@@ -250,8 +251,16 @@ func (s *CashFlowService) cashflowDealScenarios(
 		return nil, &DealError{DealID: d.DealID, Err: err}
 	}
 
+	workSched := baseCtx.schedules
+	if hasFutureRepricing(baseCtx.schedules.Repricing) {
+		workSched.Repricing = slices.Clone(baseCtx.schedules.Repricing)
+	}
+	if hasFutureRepricing(baseCtx.schedules.SubRepricing) {
+		workSched.SubRepricing = slices.Clone(baseCtx.schedules.SubRepricing)
+	}
+
 	if len(curves) == 0 {
-		scenCtx, err := applyScenario(baseCtx, d, nil)
+		scenCtx, err := applyScenario(baseCtx, workSched, d, nil)
 		if err != nil {
 			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
@@ -272,7 +281,7 @@ func (s *CashFlowService) cashflowDealScenarios(
 				break
 			}
 		}
-		scenCtx, err := applyScenario(baseCtx, d, baseCurve)
+		scenCtx, err := applyScenario(baseCtx, workSched, d, baseCurve)
 		if err != nil {
 			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
@@ -285,7 +294,7 @@ func (s *CashFlowService) cashflowDealScenarios(
 
 	flowsByScenario := make(map[string][]CashFlow, len(curves))
 	for scenName, curve := range curves {
-		scenCtx, err := applyScenario(baseCtx, d, curve)
+		scenCtx, err := applyScenario(baseCtx, workSched, d, curve)
 		if err != nil {
 			return nil, &DealError{DealID: d.DealID, Err: err}
 		}

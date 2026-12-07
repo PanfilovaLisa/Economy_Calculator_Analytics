@@ -2,7 +2,6 @@ package cashflow
 
 import (
 	"math"
-	"strings"
 	"time"
 )
 
@@ -73,12 +72,11 @@ func NewDefaultConstantBehaviorModel() *ConstantBehaviorModel {
 
 // Заглушка для MVP
 func (m *ConstantBehaviorModel) CalcCPR(in PrepaymentInput) float64 {
-	code := strings.ToUpper(strings.TrimSpace(in.Deal.BehaviorModelCd))
-	return m.Rates[code]
+	return m.Rates[in.Deal.BehaviorModelCd]
 }
 
 func calcPrepayment(bm BehaviorModel, in PrepaymentInput) float64 {
-	if bm == nil || in.RemainingBalance <= 0 {
+	if bm == nil || in.RemainingBalance <= 0 || in.Deal.BehaviorModelCd == "" {
 		return 0
 	}
 
@@ -92,10 +90,14 @@ func calcPrepayment(bm BehaviorModel, in PrepaymentInput) float64 {
 		return 0
 	}
 
-	// Перевод годовой ставки CPR в ставку за период (SMM)
-	smm := 1 - math.Pow(1-cpr, yearFrac)
-	prep := roundMoney(in.RemainingBalance * smm)
+	var smm float64
+	if cpr >= 1.0 {
+		smm = 1.0
+	} else {
+		smm = -math.Expm1(math.Log1p(-cpr) * yearFrac)
+	}
 
+	prep := roundMoney(in.RemainingBalance * smm)
 	if prep > in.RemainingBalance {
 		return roundMoney(in.RemainingBalance)
 	}

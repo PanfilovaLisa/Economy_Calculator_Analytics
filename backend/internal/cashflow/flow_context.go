@@ -152,7 +152,7 @@ func prepareBaseContext(
 	return ctx, nil
 }
 
-func applyScenario(baseCtx flowContext, deal Deal, curve CurveProvider) (flowContext, error) {
+func applyScenario(baseCtx flowContext, workSched Schedules, deal Deal, curve CurveProvider) (flowContext, error) {
 	ctx := baseCtx
 	ctx.Curve = curve
 	if curve != nil {
@@ -161,7 +161,7 @@ func applyScenario(baseCtx flowContext, deal Deal, curve CurveProvider) (flowCon
 		ctx.ScenarioName = "Baseline"
 	}
 
-	sched, err := buildRepricingSchedules(deal, ctx, baseCtx.schedules)
+	sched, err := applyScenarioRepricing(deal, ctx, baseCtx.schedules, workSched)
 	if err != nil {
 		return flowContext{}, err
 	}
