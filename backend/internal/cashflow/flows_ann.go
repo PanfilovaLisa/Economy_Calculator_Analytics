@@ -8,7 +8,7 @@ import (
 
 // аннуитет: фиксированный суммарный платёж,
 // тело = PMT − interest, close payment последний платеж
-func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
+func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, error) {
 	sched := ctx.schedules
 
 	n := len(sched.Principal) - 1
@@ -37,7 +37,13 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
 	accruedSubInterestForInterest := 0.0 
 
-	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents))
+	capNeed := estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents)
+	var cfs []CashFlow
+	if cap(buf) >= capNeed {
+		cfs = buf[:0]
+	} else {
+		cfs = make([]CashFlow, 0, capNeed)
+	}
 
 	it := newEventIter(sched, deal.RateType)
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {

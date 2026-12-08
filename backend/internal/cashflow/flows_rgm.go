@@ -6,7 +6,7 @@ import (
 
 // rgm: фиксированный платеж тела,
 // тело = remaning / n, n - оставшееся кол-во платежей тела
-func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
+func generateRGMFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, error) {
 	sched := ctx.schedules
 
 	n := len(sched.Principal) - 1 //-1 без shed[0], тк это прошлая дата
@@ -29,7 +29,13 @@ func generateRGMFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
 	accruedSubInterestForInterest := 0.0 
 
-	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents))
+	capNeed := estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents)
+	var cfs []CashFlow
+	if cap(buf) >= capNeed {
+		cfs = buf[:0]
+	} else {
+		cfs = make([]CashFlow, 0, capNeed)
+	}
 
 	it := newEventIter(sched, deal.RateType)
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {
