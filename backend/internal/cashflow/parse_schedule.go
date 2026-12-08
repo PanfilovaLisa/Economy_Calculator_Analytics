@@ -8,23 +8,6 @@ import (
 	"time"
 )
 
-// из расписания тела делает расписание для процентов
-func principalToInterest(principal []ScheduleItem) []ScheduleItem {
-	if principal == nil {
-		return nil
-	}
-
-	interest := make([]ScheduleItem, 0, len(principal))
-	prev := time.Time{}
-	for _, item := range principal {
-		if prev != item.Date {
-			interest = append(interest, ScheduleItem{Date: item.Date, Value: 0})
-			prev = item.Date
-		}
-	}
-	return interest
-}
-
 func nextField(s string) (field, rest string, ok bool) {
 	i := 0
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
@@ -202,12 +185,15 @@ func (p parsedPeriod) estimateCap(start, maturity time.Time) int {
 }
 
 // оценивает примерное число элементов графика между start и maturity
-func estimateSchedulesCap(s Schedules, bm string) int {
-	lenScheds := len(s.Principal) + len(s.Interest) + len(s.Repricing) + len(s.FixedSteps) + len(s.SubInterest) + len(s.SubRepricing)
-	if (bm != "") {
-		lenScheds += len(s.Principal)
-	}
-	return lenScheds + 10
+func estimateSchedulesCap(s Schedules, bm string, skipRepricing bool) int {
+    lenScheds := len(s.Principal) + len(s.Interest) + len(s.SubInterest)
+    if !skipRepricing {
+        lenScheds += len(s.Repricing) + len(s.FixedSteps) + len(s.SubRepricing)
+    }
+    if bm != "" {
+        lenScheds += len(s.Principal)
+    }
+    return lenScheds + 10
 }
 
 type parsedLag struct {

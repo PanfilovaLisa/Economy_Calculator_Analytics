@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"net/http/pprof"
 	"time"
 
 	"analytics/configs"
@@ -14,6 +15,13 @@ func main() {
 	conf := configs.LoadConfig()
 
 	router := http.NewServeMux()
+
+	// Подключение pprof к роутеру
+	router.HandleFunc("/debug/pprof/", pprof.Index)
+	router.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	router.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	router.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	router.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
 	cashFlowService := cashflow.NewCashFlowService(conf)
 

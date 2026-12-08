@@ -5,7 +5,7 @@ import (
 )
 
 // simple: ручной график (principal_payment) или всё в maturity
-func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
+func generateSimpleFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, error) {
 	sched := ctx.schedules
 	remaining := ctx.Remaining
 
@@ -14,17 +14,23 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	prevRate := 0.0
 	currentRate := ctx.InitialRate
 	fromRepricing := time.Time{}
-	fromInterest := time.Time{} // начало текущего процентного интервала, может меняться во время репрайсинга и тела
+	fromInterest := time.Time{}
 	accruedInterestForInterest := 0.0
-	fromPrincipal := time.Time{} // начало текущего интервала тела
+	fromPrincipal := time.Time{}
 
 	SubPrevRate := 0.0
 	subCurrentRate := ctx.SubInitialRate
 	fromSubRepricing := time.Time{}
-	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
+	fromSubInterest := time.Time{}
 	accruedSubInterestForInterest := 0.0 
 
-	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd))
+	capNeed := estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents)
+	var cfs []CashFlow
+	if cap(buf) >= capNeed {
+		cfs = buf[:0]
+	} else {
+		cfs = make([]CashFlow, 0, capNeed)
+	}
 
 	it := newEventIter(sched, deal.RateType)
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {
@@ -35,7 +41,6 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				break 
 			}
 			if !fromInterest.IsZero() && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
-				//копим проценты для процентов со старой ставкой
 				yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 				rate := currentRate
 				accruedInterestForInterest += remaining * rate * yearFrac
@@ -45,7 +50,7 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			prevRate = currentRate
 			currentRate =  roundRate(ev.Value)
 
-			if !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
 				cfs = append(cfs, emitRepricing(deal, ctx, fromRepricing, ev.Date, remaining, prevRate, currentRate, subCurrentRate))
 			}
 
@@ -88,7 +93,7 @@ func generateSimpleFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			SubPrevRate = subCurrentRate
 			subCurrentRate = roundRate(ev.Value)
 
-			if !fromSubRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromSubRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
 				cfs = append(cfs, emitSubRepricing(deal, ctx, fromSubRepricing, ev.Date, remaining, currentRate, SubPrevRate, subCurrentRate))
 			}
 

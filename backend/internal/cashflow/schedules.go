@@ -5,10 +5,18 @@ import (
 	"time"
 )
 
+const futureRepricingMarker = -2.0
+
 type ScheduleItem struct {
 	Date    time.Time
+	EndDate time.Time
 	Value   float64
 	IsClose bool
+
+	fwdT1     float64
+	fwdT2     float64
+	fwdInvTau float64
+	hasFwdPre bool
 }
 
 func (si ScheduleItem) IsZero() bool {
@@ -32,6 +40,7 @@ type Schedules struct {
 	SubRepricingPeriod string
 }
 
+// строит все графики (тело, проценты и сетку репрайсинга с историческими ставками) 1 раз на сделку.
 func buildBaseSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 	principal, pPeriod, err := buildPrincipal(deal, ctx)
 	if err != nil {
@@ -45,16 +54,14 @@ func buildBaseSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 
 	if len(principal) == 0 {
 		if deal.Discriminator == DiscSIMPLE {
-			principal = []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}
+			principal = []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, IsClose: true}}
 			pPeriod = "ENDDATE"
+		} else if len(interest) != 0 {
+			principal = interest
+			pPeriod = iPeriod
 		} else {
-			if len(interest) != 0 {
-				principal = interest
-				pPeriod = iPeriod
-			} else {
-				principal = []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}
-				pPeriod = "ENDDATE"
-			}
+			principal = []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, IsClose: true}}
+			pPeriod = "ENDDATE"
 		}
 	}
 	if len(interest) == 0 {
@@ -62,7 +69,7 @@ func buildBaseSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 			interest = principal
 			iPeriod = pPeriod
 		} else {
-			interest = []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, false}}
+			interest = []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate}}
 			iPeriod = "ENDDATE"
 		}
 	}
@@ -78,17 +85,11 @@ func buildBaseSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 	if err != nil {
 		return Schedules{}, false, err
 	}
-	if len(subInterest) == 0 {
-		return sched, false, nil
+	hasSub := len(subInterest) > 0
+	if hasSub {
+		sched.SubInterest = subInterest
+		sched.SubInterestPeriod = subIPeriod
 	}
-
-	sched.SubInterest = subInterest
-	sched.SubInterestPeriod = subIPeriod
-	return sched, true, nil
-}
-
-func buildRepricingSchedules(deal Deal, ctx flowContext, base Schedules) (Schedules, error) {
-	sched := base
 
 	minAccrualStart := sched.Principal[0].Date
 	if sched.Interest[0].Date.Before(minAccrualStart) {
@@ -96,36 +97,147 @@ func buildRepricingSchedules(deal Deal, ctx flowContext, base Schedules) (Schedu
 	}
 
 	if deal.RateType == RateFloat {
-		repricing, rPeriod, err := buildFloatRepricing(deal, ctx, minAccrualStart)
+		repricing, rPeriod, err := buildBaseFloatRepricing(deal, ctx, minAccrualStart)
 		if err != nil {
-			return Schedules{}, err
+			return Schedules{}, false, err
 		}
 		sched.Repricing = repricing
 		sched.RepricingPeriod = rPeriod
 	} else {
 		fixedRepricing, err := buildFixedRepricing(deal.MaturityDate, minAccrualStart, deal.RepricingRateFixed)
 		if err != nil {
-			return Schedules{}, err
+			return Schedules{}, false, err
 		}
 		sched.FixedSteps = fixedRepricing
 	}
 
-	if ctx.hasSub && deal.SubRateTypeCd == RateFloat {
+	if hasSub && deal.SubRateTypeCd == RateFloat {
 		subMinAccrualStart := sched.Principal[0].Date
 		if sched.SubInterest[0].Date.Before(subMinAccrualStart) {
 			subMinAccrualStart = sched.SubInterest[0].Date
 		}
-		subRepricing, subRPeriod, err := buildSubFloatRepricing(deal, ctx, subMinAccrualStart)
+		subRepricing, subRPeriod, err := buildBaseSubFloatRepricing(deal, ctx, subMinAccrualStart)
 		if err != nil {
-			return Schedules{}, err
+			return Schedules{}, false, err
 		}
 		sched.SubRepricing = subRepricing
 		sched.SubRepricingPeriod = subRPeriod
 	}
 
+	return sched, hasSub, nil
+}
+
+// дозаполняет только будущие ставки (Value == futureRepricingMarker) под конкретную кривую ctx.Curve.
+func applyScenarioRepricing(deal Deal, ctx flowContext, base Schedules, work Schedules) (Schedules, error) {
+	sched := work
+
+	if deal.RateType == RateFloat && len(work.Repricing) > 0 {
+		filled, err := fillScenarioFloatRepricing(
+			base.Repricing,
+			work.Repricing,
+			deal.InterestRate,
+			1.0,
+			deal.CapLimitInterestRate,
+			deal.FloorLimitInterestRate,
+			ctx.IndicatorLag,
+			deal.ReportDate,
+			ctx,
+		)
+		if err != nil {
+			return Schedules{}, fmt.Errorf("float_repricing: %w", err)
+		}
+		sched.Repricing = filled
+	}
+
+	if ctx.hasSub && deal.SubRateTypeCd == RateFloat && len(work.SubRepricing) > 0 {
+		coefIdx := 1.0
+		if deal.SubCoeffIndex != nil {
+			coefIdx = *deal.SubCoeffIndex
+		}
+		filledSub, err := fillScenarioFloatRepricing(
+			base.SubRepricing,
+			work.SubRepricing,
+			*deal.SubInterestRate,
+			coefIdx,
+			deal.SubCapLimitInterestRate,
+			deal.SubFloorLimitInterestRate,
+			ctx.SubIndicatorLag,
+			deal.ReportDate,
+			ctx,
+		)
+		if err != nil {
+			return Schedules{}, fmt.Errorf("sub_float_repricing: %w", err)
+		}
+		sched.SubRepricing = filledSub
+	}
+
 	return sched, nil
 }
 
+
+func hasFutureRepricing(items []ScheduleItem) bool {
+	for i := range items {
+		if items[i].Value == futureRepricingMarker {
+			return true
+		}
+	}
+	return false
+}
+
+func fillScenarioFloatRepricing(
+	base []ScheduleItem,
+	work []ScheduleItem,
+	margin float64,
+	coefIdx float64,
+	capRate *float64,
+	floorRate *float64,
+	lag parsedLag,
+	reportDate time.Time,
+	ctx flowContext,
+) ([]ScheduleItem, error) {
+	if ctx.Curve == nil {
+		return nil, fmt.Errorf("curve is nil: required for future repricing")
+	}
+
+	for i := range base {
+		if base[i].Value != futureRepricingMarker {
+			continue
+		}
+
+		if !base[i].hasFwdPre {
+			fixingStart := lag.Apply(base[i].Date)
+			fixingEnd := lag.Apply(base[i].EndDate)
+			tau := YearFraction(fixingStart, fixingEnd, ctx.DayConvention)
+			if tau <= 0 {
+				return nil, fmt.Errorf("failed to calculate forward rate for [%s .. %s]",
+					fixingStart.Format("2006-01-02"), fixingEnd.Format("2006-01-02"))
+			}
+			base[i].fwdT1 = YearFraction(reportDate, fixingStart, ctx.DayConvention)
+			base[i].fwdT2 = YearFraction(reportDate, fixingEnd, ctx.DayConvention)
+			base[i].fwdInvTau = 1.0 / tau
+			base[i].hasFwdPre = true
+		}
+
+		df1 := 1.0
+		if base[i].fwdT1 > 0 {
+			var err error
+			df1, err = ctx.Curve.GetDiscountFactor(base[i].fwdT1)
+			if err != nil || df1 <= 0 {
+				return nil, fmt.Errorf("failed to get df1 at t=%v", base[i].fwdT1)
+			}
+		}
+
+		df2, err := ctx.Curve.GetDiscountFactor(base[i].fwdT2)
+		if err != nil || df2 <= 0 {
+			return nil, fmt.Errorf("failed to get df2 at t=%v", base[i].fwdT2)
+		}
+
+		fwd := (df1/df2 - 1.0) * base[i].fwdInvTau
+		raw := margin + fwd*coefIdx
+		work[i].Value = clampRate(raw, capRate, floorRate)
+	}
+	return work, nil
+}
 
 func filterManual(manual []ScheduleItem, maturity, start time.Time, isRepricing bool) ([]ScheduleItem, error) {
 	dates := make([]ScheduleItem, 0, len(manual)+4)
@@ -140,24 +252,37 @@ func filterManual(manual []ScheduleItem, maturity, start time.Time, isRepricing 
 			}
 			break
 		}
-		if !item.Date.Before(start) {
-			if len(dates) == 0 {
-				if isRepricing {
-					if prev.IsZero() {
-						dates = append(dates, ScheduleItem{Date: start, Value: -1})
-					} else {
-						dates = append(dates, prev)
-					}
+		if item.Date.Before(start) {
+			prev = item
+			continue
+		}
+
+		if len(dates) == 0 {
+			if item.Date.Equal(start) {
+				if !isRepricing {
+					item.Value = -1
+				}
+				dates = append(dates, item)
+				prev = item
+				continue
+			}
+
+			if isRepricing {
+				if prev.IsZero() {
+					dates = append(dates, ScheduleItem{Date: start, Value: -1})
 				} else {
-					if prev.IsZero() {
-						dates = append(dates, ScheduleItem{Date: start, Value: -1})
-					} else {
-						dates = append(dates, ScheduleItem{Date: prev.Date, Value: -1})
-					}
+					dates = append(dates, prev)
+				}
+			} else {
+				if prev.IsZero() {
+					dates = append(dates, ScheduleItem{Date: start, Value: -1})
+				} else {
+					dates = append(dates, ScheduleItem{Date: prev.Date, Value: -1})
 				}
 			}
-			dates = append(dates, item)
 		}
+
+		dates = append(dates, item)
 		prev = item
 	}
 	return dates, nil
@@ -183,14 +308,14 @@ func buildPrincipal(deal Deal, ctx flowContext) ([]ScheduleItem, string, error) 
 			dates[len(dates)-1].IsClose = true
 			return dates, "", nil
 		}
-		return []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}, "ENDDATE", nil
+		return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0, IsClose: true}}, "ENDDATE", nil
 	}
 
 	anchorDay, hasAnchor := getAnchor(deal.RegularPayDayNum, deal.RegularPayStart)
 	//RegularPayStart если этого нет, то просто считаю, что правило не задано
 	if deal.RegularPayPeriod != "" && hasAnchor && deal.RegularPayStart != nil {
 		if deal.RegularPayPeriod == "ENDDATE" {
-			return []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, true}}, "ENDDATE", nil
+			return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0, IsClose: true}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.RegularPayStart, deal.MaturityDate, ctx.StartDate, deal.RegularPayPeriod, anchorDay)
 		if err != nil {
@@ -230,7 +355,7 @@ func buildInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error) {
 	//InterestPayStart если этого нет, то просто считаю, что правило не задано
 	if deal.InterestPayPeriod != "" && hasAnchor && deal.InterestPayStart != nil {
 		if deal.InterestPayPeriod == "ENDDATE" {
-			return []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, false}}, "ENDDATE", nil
+			return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.InterestPayStart, deal.MaturityDate, ctx.StartDate, deal.InterestPayPeriod, anchorDay)
 		if err != nil {
@@ -265,9 +390,7 @@ func buildFixedRepricing(maturity, start time.Time, repricingRateFixed string) (
 	return nil, nil
 }
 
-// даты либо по правилу, либо по repricing_dttm_schedule, тогда ставки из cbkey
-// либо если есть repricing_dttm_rate_schedule и даты, и ставки отсюда
-func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]ScheduleItem, string, error) {
+func buildBaseFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]ScheduleItem, string, error) {
 	manual, err := parseManualSchedule(deal.RepricingRateFloat)
 	if err != nil {
 		return nil, "", fmt.Errorf("float_repricing: %w", err)
@@ -310,7 +433,6 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 		for i := range dates {
 			if deal.BaseIndicatorRate != nil && *deal.BaseIndicatorRate != 0 {
 				if !dates[i].Date.After(deal.ReportDate) && (len(dates) == 1 || (i != len(dates)-1 && dates[i+1].Date.After(deal.ReportDate))) {
-					dates[i].Value = 0
 					raw := deal.InterestRate + *deal.BaseIndicatorRate
 					dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 					continue
@@ -321,9 +443,20 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 			}
 
 			endDt := nextRepricingEndDate(dates, i, "", 0, deal.MaturityDate)
-			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, ctx.IndicatorLag, deal.ReportDate, ctx, ctx.Indices)
-			if err != nil {
-				return nil, "", fmt.Errorf("float_repricing: %w", err)
+			dates[i].EndDate = endDt
+			fixingStart := ctx.IndicatorLag.Apply(dates[i].Date)
+
+			if fixingStart.After(deal.ReportDate) {
+				dates[i].Value = futureRepricingMarker
+				continue
+			}
+
+			if ctx.Indices == nil {
+				return nil, "", fmt.Errorf("float_repricing: historical index series is nil for date %s", fixingStart.Format("2006-01-02"))
+			}
+			idx, ok := ctx.Indices.rateAt(fixingStart)
+			if !ok {
+				return nil, "", fmt.Errorf("float_repricing: historical index rate not found for date %s", fixingStart.Format("2006-01-02"))
 			}
 			raw := deal.InterestRate + idx
 			dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
@@ -333,10 +466,8 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 	}
 
 	anchorDay, hasAnchor := getAnchor(deal.RepricingRuleDayNum, deal.RepricingRuleStart)
-	//RepricingRuleStart если этого нет, то просто считаю, что правило не задано
 	if deal.RepricingRulePeriod != "" && deal.RepricingRulePeriod != "ENDDATE" && hasAnchor && deal.RepricingRuleStart != nil {
-		var dates []ScheduleItem
-		dates, err = buildSchedule(*deal.RepricingRuleStart, deal.MaturityDate, start, deal.RepricingRulePeriod, anchorDay)
+		dates, err := buildSchedule(*deal.RepricingRuleStart, deal.MaturityDate, start, deal.RepricingRulePeriod, anchorDay)
 		if err != nil {
 			return nil, "", fmt.Errorf("float_repricing: %w", err)
 		}
@@ -347,20 +478,30 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 
 		dates[0].Value = 0
 
-		//дальше ищем в cbkey ставки которые актуальны на дату и заполняем value
 		for i := range dates {
-			if deal.BaseIndicatorRate != nil && *deal.BaseIndicatorRate != 0  {
+			if deal.BaseIndicatorRate != nil && *deal.BaseIndicatorRate != 0 {
 				if !dates[i].Date.After(deal.ReportDate) && (len(dates) == 1 || (i != len(dates)-1 && dates[i+1].Date.After(deal.ReportDate))) {
-					dates[i].Value = 0
 					raw := deal.InterestRate + *deal.BaseIndicatorRate
 					dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 					continue
 				}
 			}
+
 			endDt := nextRepricingEndDate(dates, i, deal.RepricingRulePeriod, anchorDay, deal.MaturityDate)
-			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, ctx.IndicatorLag, deal.ReportDate, ctx, ctx.Indices)
-			if err != nil {
-				return nil, "", fmt.Errorf("float_repricing: %w", err)
+			dates[i].EndDate = endDt
+			fixingStart := ctx.IndicatorLag.Apply(dates[i].Date)
+
+			if fixingStart.After(deal.ReportDate) {
+				dates[i].Value = futureRepricingMarker
+				continue
+			}
+
+			if ctx.Indices == nil {
+				return nil, "", fmt.Errorf("float_repricing: historical index series is nil for date %s", fixingStart.Format("2006-01-02"))
+			}
+			idx, ok := ctx.Indices.rateAt(fixingStart)
+			if !ok {
+				return nil, "", fmt.Errorf("float_repricing: historical index rate not found for date %s", fixingStart.Format("2006-01-02"))
 			}
 			raw := deal.InterestRate + idx
 			dates[i].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
@@ -369,18 +510,26 @@ func buildFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Schedul
 		return dates, deal.RepricingRulePeriod, nil
 	}
 
-	//ничего не задано или enddate, делаем чтобы репрайсинг менялся только в дату начала
-	dates := []ScheduleItem{{start, 0, false}}
+	dates := []ScheduleItem{{Date: start, EndDate: deal.MaturityDate, Value: 0}}
 
 	if deal.BaseIndicatorRate != nil {
 		raw := deal.InterestRate + *deal.BaseIndicatorRate
 		dates[0].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
 		return dates, "", nil
 	}
-	endDt := deal.MaturityDate
-	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, ctx.IndicatorLag, deal.ReportDate, ctx, ctx.Indices)
-	if err != nil {
-		return nil, "", fmt.Errorf("float_repricing: %w", err)
+
+	fixingStart := ctx.IndicatorLag.Apply(dates[0].Date)
+	if fixingStart.After(deal.ReportDate) {
+		dates[0].Value = futureRepricingMarker
+		return dates, "", nil
+	}
+
+	if ctx.Indices == nil {
+		return nil, "", fmt.Errorf("float_repricing: historical index series is nil for date %s", fixingStart.Format("2006-01-02"))
+	}
+	idx, ok := ctx.Indices.rateAt(fixingStart)
+	if !ok {
+		return nil, "", fmt.Errorf("float_repricing: historical index rate not found for date %s", fixingStart.Format("2006-01-02"))
 	}
 	raw := deal.InterestRate + idx
 	dates[0].Value = clampRate(raw, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
@@ -394,7 +543,7 @@ func buildSubInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error
 	//SubPaymentRuleStartDttm если этого нет, то просто считаю, что правило не задано
 	if deal.SubPaymentRulePeriodCd != "" && hasAnchor && deal.SubPaymentRuleStartDttm != nil {
 		if deal.SubPaymentRulePeriodCd == "ENDDATE" {
-			return []ScheduleItem{{ctx.StartDate, -1, false}, {deal.MaturityDate, 0, false}}, "ENDDATE", nil
+			return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.SubPaymentRuleStartDttm, deal.MaturityDate, ctx.StartDate, deal.SubPaymentRulePeriodCd, anchorDay)
 		if err != nil {
@@ -408,19 +557,17 @@ func buildSubInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error
 	return nil, "", nil // ничего не задано
 }
 
-// строит расписание для sub-repricing (только по правилу)
-func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]ScheduleItem, string, error) {
+func buildBaseSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]ScheduleItem, string, error) {
 	if deal.SubInterestRate == nil {
 		return nil, "", fmt.Errorf("sub_float_repricing: no SubInterestRate")
 	}
 	anchorDay, hasAnchor := getAnchor(deal.SubRepricingRuleDayNum, deal.SubRepricingRuleStartDttm)
-	//SubRepricingRuleStartDttm если этого нет, то просто считаю, что правило не задано
 	if deal.SubRepricingRulePeriodCd != "" && deal.SubRepricingRulePeriodCd != "ENDDATE" && hasAnchor && deal.SubRepricingRuleStartDttm != nil {
 		dates, err := buildSchedule(*deal.SubRepricingRuleStartDttm, deal.MaturityDate, start, deal.SubRepricingRulePeriodCd, anchorDay)
 		if err != nil {
-			return nil, "", fmt.Errorf("float_repricing: %w", err)
+			return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
 		}
-		
+
 		if ctx.SubRepricingFirstEventFlg {
 			dates[0].Value = 0
 		}
@@ -439,9 +586,20 @@ func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sche
 				continue
 			}
 			endDt := nextRepricingEndDate(dates, i, deal.SubRepricingRulePeriodCd, anchorDay, deal.MaturityDate)
-			idx, err := resolveFloatIndexRate(dates[i].Date, endDt, ctx.SubIndicatorLag, deal.ReportDate, ctx, ctx.SubIndices)
-			if err != nil {
-				return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
+			dates[i].EndDate = endDt
+			fixingStart := ctx.SubIndicatorLag.Apply(dates[i].Date)
+
+			if fixingStart.After(deal.ReportDate) {
+				dates[i].Value = futureRepricingMarker
+				continue
+			}
+
+			if ctx.SubIndices == nil {
+				return nil, "", fmt.Errorf("sub_float_repricing: historical index series is nil for date %s", fixingStart.Format("2006-01-02"))
+			}
+			idx, ok := ctx.SubIndices.rateAt(fixingStart)
+			if !ok {
+				return nil, "", fmt.Errorf("sub_float_repricing: historical index rate not found for date %s", fixingStart.Format("2006-01-02"))
 			}
 			raw := *deal.SubInterestRate + idx*coefIdx
 			dates[i].Value = clampRate(raw, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
@@ -450,17 +608,25 @@ func buildSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sche
 		return dates, deal.SubRepricingRulePeriodCd, nil
 	}
 
-	dates := []ScheduleItem{{start, 0, false}}
+	dates := []ScheduleItem{{Date: start, EndDate: deal.MaturityDate, Value: 0}}
 
 	coefIdx := 1.0
 	if deal.SubCoeffIndex != nil {
 		coefIdx = *deal.SubCoeffIndex
 	}
 
-	endDt := deal.MaturityDate
-	idx, err := resolveFloatIndexRate(dates[0].Date, endDt, ctx.SubIndicatorLag, deal.ReportDate, ctx, ctx.SubIndices)
-	if err != nil {
-		return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
+	fixingStart := ctx.SubIndicatorLag.Apply(dates[0].Date)
+	if fixingStart.After(deal.ReportDate) {
+		dates[0].Value = futureRepricingMarker
+		return dates, "", nil
+	}
+
+	if ctx.SubIndices == nil {
+		return nil, "", fmt.Errorf("sub_float_repricing: historical index series is nil for date %s", fixingStart.Format("2006-01-02"))
+	}
+	idx, ok := ctx.SubIndices.rateAt(fixingStart)
+	if !ok {
+		return nil, "", fmt.Errorf("sub_float_repricing: historical index rate not found for date %s", fixingStart.Format("2006-01-02"))
 	}
 	raw := *deal.SubInterestRate + idx*coefIdx
 	dates[0].Value = clampRate(raw, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)

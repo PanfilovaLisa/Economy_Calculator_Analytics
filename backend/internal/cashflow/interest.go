@@ -1,10 +1,7 @@
 package cashflow
 
 import (
-	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -25,7 +22,6 @@ func fullRate(interestRate float64, indicatorRate *float64, rateType string) flo
 	return interestRate
 }
 
-// применяет cap/floor к ставке
 func clampRate(rate float64, capLimit, floorLimit *float64) float64 {
 	if capLimit != nil && rate > *capLimit {
 		rate = *capLimit
@@ -34,50 +30,6 @@ func clampRate(rate float64, capLimit, floorLimit *float64) float64 {
 		rate = *floorLimit
 	}
 	return rate
-}
-
-func periodsPerYear(period string) (float64, error) {
-	if period == "ENDDATE" {
-		return 0, nil
-	}
-
-	switch {
-	case strings.HasSuffix(period, "D"):
-		n, _ := strconv.Atoi(strings.TrimSuffix(period, "D"))
-		if n <= 0 {
-			return 0, fmt.Errorf("unknown period %q", period)
-		}
-		return 365.0 / float64(n), nil
-	case strings.HasSuffix(period, "M"):
-		n, _ := strconv.Atoi(strings.TrimSuffix(period, "M"))
-		if n <= 0 {
-			return 0, fmt.Errorf("unknown period %q", period)
-		}
-		return 12.0 / float64(n), nil
-	case strings.HasSuffix(period, "Y"):
-		n, _ := strconv.Atoi(strings.TrimSuffix(period, "Y"))
-		if n <= 0 {
-			return 0, fmt.Errorf("unknown period %q", period)
-		}
-		return 1.0 / float64(n), nil
-	default:
-		if period == "" {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("unknown period %q", period)
-	}
-}
-
-// число дат тела (без accrualStart) >= t
-// Используется для recast PMT на дате репрайсинга: сколько платежей тела осталось
-func countPrincipalAfter(principal []ScheduleItem, t time.Time) int {
-	cnt := 0
-	for idx := 1; idx < len(principal); idx++ { // 0-й - accrualStart, пропускаем
-		if !principal[idx].Date.Before(t) {
-			cnt++
-		}
-	}
-	return cnt
 }
 
 // переводит календарную дату (y, m, d) в порядковый номер дня (алгоритм Говарда Хиннанта)
@@ -97,8 +49,33 @@ func civilDays(y int, m time.Month, d int) int {
 	return era*146097 + doe - 719468
 }
 
-// daysBetween возвращает точное число календарных дней между a и b
+func civilFromDays(days int) (year int, month time.Month, day int) {
+	z := days + 719468
+	era := z / 146097
+	if z < 0 {
+		era = (z - 146096) / 146097
+	}
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	y := yoe + era*400
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	d := doy - (153*mp+2)/5 + 1
+	m := mp + 3
+	if mp >= 10 {
+		m = mp - 9
+	}
+	if m <= 2 {
+		y++
+	}
+	return y, time.Month(m), d
+}
+
 func daysBetween(a, b time.Time) int {
+	if a.Location() == time.UTC && b.Location() == time.UTC {
+		const secPerDay = 86400
+		return int(b.Unix()/secPerDay - a.Unix()/secPerDay)
+	}
 	ya, ma, da := a.Date()
 	yb, mb, db := b.Date()
 	return civilDays(yb, mb, db) - civilDays(ya, ma, da)
@@ -111,15 +88,30 @@ func isLeapYear(y int) bool {
 
 // доля года по ACT/ACT ISDA
 func actActISDA(start, end time.Time) float64 {
-	ys, ms, ds := start.Date()
-	ye, me, de := end.Date()
+	var d1, d2 int
+	if start.Location() == time.UTC && end.Location() == time.UTC {
+		const secPerDay = 86400
+		d1 = int(start.Unix() / secPerDay)
+		d2 = int(end.Unix() / secPerDay)
+	} else {
+		ya, ma, da := start.Date()
+		yb, mb, db := end.Date()
+		d1 = civilDays(ya, ma, da)
+		d2 = civilDays(yb, mb, db)
+	}
+	if d2 <= d1 {
+		return 0
+	}
+
+	ys, ms, ds := civilFromDays(d1)
+	ye, me, de := civilFromDays(d2)
 
 	if ys == ye {
 		div := 365.0
 		if isLeapYear(ys) {
 			div = 366.0
 		}
-		return float64(civilDays(ye, me, de)-civilDays(ys, ms, ds)) / div
+		return float64(d2-d1) / div
 	}
 
 	// Первый год: от start до 31.12 включительно

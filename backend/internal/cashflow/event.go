@@ -30,7 +30,7 @@ type eventIter struct {
 	i, j, k, m, n int
 }
 
-func newEventIter(s Schedules, rType string) *eventIter {
+func newEventIter(s Schedules, rType string) eventIter {
 	var repricing []ScheduleItem
 	switch rType {
 	case RateFixed:
@@ -38,17 +38,12 @@ func newEventIter(s Schedules, rType string) *eventIter {
 	case RateFloat:
 		repricing = s.Repricing
 	}
-	return &eventIter{
+	return eventIter{
 		principal:    s.Principal,
 		subInterest:  s.SubInterest,
 		subRepricing: s.SubRepricing,
 		interest:     s.Interest,
 		repricing:    repricing,
-		k:            0, //repricing
-		n:            0, //sub repricing
-		i:            0, //principal
-		m:            0, //sub interest
-		j:            0, //interest
 	}
 }
 

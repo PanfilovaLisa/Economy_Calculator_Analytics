@@ -8,7 +8,7 @@ import (
 
 // аннуитет: фиксированный суммарный платёж,
 // тело = PMT − interest, close payment последний платеж
-func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
+func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, error) {
 	sched := ctx.schedules
 
 	n := len(sched.Principal) - 1
@@ -37,7 +37,13 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
 	accruedSubInterestForInterest := 0.0 
 
-	cfs := make([]CashFlow, 0, estimateSchedulesCap(sched, deal.BehaviorModelCd))
+	capNeed := estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents)
+	var cfs []CashFlow
+	if cap(buf) >= capNeed {
+		cfs = buf[:0]
+	} else {
+		cfs = make([]CashFlow, 0, capNeed)
+	}
 
 	it := newEventIter(sched, deal.RateType)
 	for ev, ok := it.Next(); ok; ev, ok = it.Next() {
@@ -74,7 +80,7 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 				pmt = roundMoney(pmt)
 			}
 
-			if !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
 				cfs = append(cfs, emitRepricing(deal, ctx, fromRepricing, ev.Date, remaining, prevRate, currentRate, subCurrentRate))
 			}
 
@@ -116,7 +122,7 @@ func generateAnnFlows(deal Deal, ctx flowContext) ([]CashFlow, error) {
 			SubPrevRate = subCurrentRate
 			subCurrentRate = roundRate(ev.Value)
 
-			if !fromSubRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromSubRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
 				cfs = append(cfs, emitSubRepricing(deal, ctx, fromSubRepricing, ev.Date, remaining, currentRate, SubPrevRate, subCurrentRate))
 			}
 
@@ -236,13 +242,18 @@ func calcAnnuityPMT(principal, annualRate float64, n int, period string) (float6
 		return 0, fmt.Errorf("calcAnnuityPMT: n must be > 0, got %d", n)
 	}
 
-	ppy, err := periodsPerYear(period)
+	p, err := parsePeriod(period)
 	if err != nil {
 		return 0, fmt.Errorf("calcAnnuityPMT: %w", err)
 	}
+	ppy := p.periodsPerYear()
 
 	if annualRate == 0 {
 		return principal / float64(n), nil
+	}
+
+	if ppy <= 0 {
+		return 0, fmt.Errorf("calcAnnuityPMT: unsupported period %q", period)
 	}
 
 	r := annualRate / ppy
