@@ -224,7 +224,6 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		var (
 			mu              sync.Mutex
 			dealsLoaded     atomic.Int64
-			dealsErrors     atomic.Int64
 			scenarioVersion *string
 		)
 
@@ -247,16 +246,19 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			cnt := dealsLoaded.Add(1)
 
 			if includeCashflow && cnt > maxCashflowDeals {
+				dealsLoaded.Add(-1)
 				return fmt.Errorf("%w: include_cashflow=true supports at most %d deals (use POST /cashflow/csv for large portfolios)",
 					errTooManyCashflowDeals, maxCashflowDeals)
 			}
 
 			if !summaryOnly {
 				if includeBuckets && cnt > maxDetailedBucketDeals {
+					dealsLoaded.Add(-1)
 					return fmt.Errorf("%w: include_buckets=true without summary_only=true supports at most %d deals (pass summary_only=true)",
 						errTooManyDetailedDeals, maxDetailedBucketDeals)
 				}
 				if !includeBuckets && cnt > maxDetailedDeals {
+					dealsLoaded.Add(-1)
 					return fmt.Errorf("%w: detailed response supports at most %d deals (pass summary_only=true)",
 						errTooManyDetailedDeals, maxDetailedDeals)
 				}
@@ -264,7 +266,6 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 
 			valRes, err := h.valProv.EvaluateDeal(deal, flowsByScenario, batch.Curves, includeBuckets)
 			if err != nil {
-				dealsErrors.Add(1)
 				return &cashflow.DealError{DealID: deal.DealID, Err: err}
 			}
 
@@ -337,8 +338,8 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			curveDateStr = stats.ReportDate.Format("2006-01-02")
 		}
 
-		totalLoaded := int(dealsLoaded.Load())
-		totalErrs := int(dealsErrors.Load()) + len(stats.DealErrors)
+		totalLoaded := stats.Loaded
+		totalErrs := len(stats.DealErrors)
 
 		h.log.Info("calculate: done",
 			"file", fh.Filename,
