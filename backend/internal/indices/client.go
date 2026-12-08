@@ -33,7 +33,7 @@ func NewClient() *Client {
 	}
 }
 
-//запрашивает историю ключевой ставки за период [from, to]
+// запрашивает историю ключевой ставки за период [from, to]
 func (c *Client) FetchKeyRate(ctx context.Context, from, to time.Time) ([]RatePoint, error) {
 	soapBody := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">

@@ -21,21 +21,21 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 	}
 	pmt = roundMoney(pmt)
 
-	hasAccruedInterest := false 
+	hasAccruedInterest := false
 
 	prevRate := 0.0
 	currentRate := ctx.InitialRate
 	fromRepricing := time.Time{}
 	fromInterest := time.Time{} // начало текущего процентного интервала, может меняться во время репрайсинга и тела
 	accruedInterestForInterest := 0.0
-	fromPrincipal := time.Time{} // начало текущего интервала тела, может меняться во время репрайсинга
+	fromPrincipal := time.Time{}      // начало текущего интервала тела, может меняться во время репрайсинга
 	accruedInterestOnPrincipal := 0.0 // проценты для формулы тела (с прошлой даты тела)
 
 	SubPrevRate := 0.0
 	subCurrentRate := ctx.SubInitialRate
 	fromSubRepricing := time.Time{}
 	fromSubInterest := time.Time{} //может менятся от sub репрайсинга и тела
-	accruedSubInterestForInterest := 0.0 
+	accruedSubInterestForInterest := 0.0
 
 	capNeed := estimateSchedulesCap(sched, deal.BehaviorModelCd, ctx.SkipRepricingEvents)
 	var cfs []CashFlow
@@ -51,7 +51,7 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 		case EvRepricing:
 			if ev.Value == -1 && it.k == 1 {
 				fromRepricing = ev.Date
-				break 
+				break
 			}
 			if !fromInterest.IsZero() && !(hasAccruedInterest && !ev.Date.After(deal.ReportDate)) {
 				//копим проценты для процентов со старой ставкой
@@ -76,7 +76,9 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 			remainingPayments := n - (it.i - 1)
 			if remainingPayments > 0 {
 				pmt, err = calcAnnuityPMT(remaining, currentRate, remainingPayments, sched.PrincipalPeriod)
-				if err != nil { return nil, fmt.Errorf("generateAnnFlows: %w", err) }
+				if err != nil {
+					return nil, fmt.Errorf("generateAnnFlows: %w", err)
+				}
 				pmt = roundMoney(pmt)
 			}
 
@@ -97,20 +99,22 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 				}
 				break
 			}
-			if hasAccruedInterest { hasAccruedInterest = false }
+			if hasAccruedInterest {
+				hasAccruedInterest = false
+			}
 
 			yearFrac := YearFraction(fromInterest, ev.Date, ctx.DayConvention)
 			rate := currentRate
 			accruedInterestForInterest += remaining * rate * yearFrac
-			
-			cfs = append(cfs, emitInterest(deal, ctx, sched.Interest[it.j - 2].Date, ev.Date, roundMoney(accruedInterestForInterest), remaining, currentRate, subCurrentRate))
+
+			cfs = append(cfs, emitInterest(deal, ctx, sched.Interest[it.j-2].Date, ev.Date, roundMoney(accruedInterestForInterest), remaining, currentRate, subCurrentRate))
 			fromInterest = ev.Date
 			accruedInterestForInterest = 0
 
 		case SubEvRepricing:
 			if ev.Value == -1 && it.n == 1 {
 				fromSubRepricing = ev.Date
-				break 
+				break
 			}
 			if !fromSubInterest.IsZero() {
 				yearFrac := YearFraction(fromSubInterest, ev.Date, ctx.DayConvention)
@@ -138,8 +142,8 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 			yearFrac := YearFraction(fromSubInterest, ev.Date, ctx.DayConvention)
 			rate := subCurrentRate
 			accruedSubInterestForInterest += remaining * rate * yearFrac
-			
-			cfs = append(cfs, emitSubInterest(deal, ctx, sched.SubInterest[it.m - 2].Date, ev.Date, roundMoney(accruedSubInterestForInterest), remaining, currentRate, subCurrentRate))
+
+			cfs = append(cfs, emitSubInterest(deal, ctx, sched.SubInterest[it.m-2].Date, ev.Date, roundMoney(accruedSubInterestForInterest), remaining, currentRate, subCurrentRate))
 			fromSubInterest = ev.Date
 			accruedSubInterestForInterest = 0
 
@@ -154,7 +158,9 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 				}
 				break
 			}
-			if hasAccruedInterest { hasAccruedInterest = false }
+			if hasAccruedInterest {
+				hasAccruedInterest = false
+			}
 			if ev.IsClose {
 				principal := remaining
 				remaining = 0
@@ -189,8 +195,8 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 
 			remaining = roundMoney(remaining - principal)
 
-			cfs = append(cfs, emitPrincipal(deal, ctx, sched.Principal[it.i - 2].Date, ev.Date, principal, remaining, currentRate, subCurrentRate))
-			
+			cfs = append(cfs, emitPrincipal(deal, ctx, sched.Principal[it.i-2].Date, ev.Date, principal, remaining, currentRate, subCurrentRate))
+
 			if prep := calcPrepayment(ctx.Behavior, PrepaymentInput{
 				Deal:             deal,
 				CurrentRate:      currentRate,

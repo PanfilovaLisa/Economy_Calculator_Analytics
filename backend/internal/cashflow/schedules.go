@@ -174,7 +174,6 @@ func applyScenarioRepricing(deal Deal, ctx flowContext, base Schedules, work Sch
 	return sched, nil
 }
 
-
 func hasFutureRepricing(items []ScheduleItem) bool {
 	for i := range items {
 		if items[i].Value == futureRepricingMarker {

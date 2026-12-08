@@ -8,25 +8,25 @@ import (
 )
 
 type flowContext struct {
-	StartDate       time.Time
-	Remaining       float64
-	InitialRate     float64
-	DayConvention   string
-	AccruedInterest float64
-	IsDeposit       bool
-	schedules       Schedules
-	hasSub          bool
-	SubInitialRate  float64
-	Indices         *indexSeries
-	SubIndices      *indexSeries
-	Behavior        BehaviorModel
-	Curve           CurveProvider
-	ScenarioName    string
-	IndicatorLag    parsedLag
+	StartDate                 time.Time
+	Remaining                 float64
+	InitialRate               float64
+	DayConvention             string
+	AccruedInterest           float64
+	IsDeposit                 bool
+	schedules                 Schedules
+	hasSub                    bool
+	SubInitialRate            float64
+	Indices                   *indexSeries
+	SubIndices                *indexSeries
+	Behavior                  BehaviorModel
+	Curve                     CurveProvider
+	ScenarioName              string
+	IndicatorLag              parsedLag
 	SubRepricingFirstEventFlg bool
-	SubIndicatorLag  parsedLag
-	SkipRepricingEvents bool
-	ReportDateDays int
+	SubIndicatorLag           parsedLag
+	SkipRepricingEvents       bool
+	ReportDateDays            int
 }
 
 func (ctx flowContext) Signed(x float64) float64 {
@@ -135,7 +135,7 @@ func prepareBaseContext(
 		IndicatorLag:              lag,
 		SubRepricingFirstEventFlg: subRepricingFirstEventFlg,
 		SubIndicatorLag:           subLag,
-		ReportDateDays: int(deal.ReportDate.Unix() / 86400),
+		ReportDateDays:            int(deal.ReportDate.Unix() / 86400),
 	}
 
 	accruedInterest := 0.0
