@@ -45,6 +45,12 @@ func prepareBaseContext(
 	if deal.CurrentPrincipalAmt == 0 {
 		return flowContext{}, fmt.Errorf("zero current principal")
 	}
+	if deal.Currency == "" {
+		return flowContext{}, fmt.Errorf("empty currency")
+	}
+	if deal.Currency != "RUB" {
+		return flowContext{}, fmt.Errorf("unsupported currency %q: only RUB is supported", deal.Currency)
+	}
 	if deal.ReportDate.IsZero() {
 		return flowContext{}, fmt.Errorf("empty report date")
 	}
