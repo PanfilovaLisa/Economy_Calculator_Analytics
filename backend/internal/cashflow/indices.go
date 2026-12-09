@@ -60,18 +60,16 @@ func (a *IndexAdapter) GetIndexSeries(ctx context.Context, indicator string, fro
 	return indexSeries{Points: out}, nil
 }
 
-// кэширует индексы на время одного прогона ProcessPortfolio
-// и при необходимости докачивает более раннюю историю при встрече длинных сделок
 type PortfolioIndexCache struct {
 	base  IndexProvider
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	items map[string]*cacheEntry
 }
 
 type cacheEntry struct {
 	done     chan struct{}
 	fromDate time.Time
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	series   indexSeries
 	err      error
 }
@@ -84,25 +82,32 @@ func NewPortfolioIndexCache(base IndexProvider) *PortfolioIndexCache {
 }
 
 func (c *PortfolioIndexCache) GetIndexSeries(ctx context.Context, indicator string, from, to time.Time) (indexSeries, error) {
-	// изначально 5 года назад от reportDate (to), или раньше, если первая сделка сразу длиннее
-	desiredFrom := to.AddDate(-1, 0, 0)
+	desiredFrom := to.AddDate(-5, 0, 0)
 	if from.Before(desiredFrom) {
 		desiredFrom = from.AddDate(0, -1, 0)
 	}
 
 	key := indicator + ":" + to.Format("2006-01-02")
 
-	c.mu.Lock()
+	c.mu.RLock()
 	entry, exists := c.items[key]
-	if !exists {
-		entry = &cacheEntry{done: make(chan struct{}), fromDate: desiredFrom}
-		c.items[key] = entry
-		c.mu.Unlock()
+	c.mu.RUnlock()
 
-		entry.series, entry.err = c.base.GetIndexSeries(ctx, indicator, desiredFrom, to)
-		close(entry.done)
+	if !exists {
+		c.mu.Lock()
+		entry, exists = c.items[key]
+		if !exists {
+			entry = &cacheEntry{done: make(chan struct{}), fromDate: desiredFrom}
+			c.items[key] = entry
+			c.mu.Unlock()
+
+			entry.series, entry.err = c.base.GetIndexSeries(ctx, indicator, desiredFrom, to)
+			close(entry.done)
+		} else {
+			c.mu.Unlock()
+			<-entry.done
+		}
 	} else {
-		c.mu.Unlock()
 		<-entry.done
 	}
 
@@ -110,10 +115,17 @@ func (c *PortfolioIndexCache) GetIndexSeries(ctx context.Context, indicator stri
 		return indexSeries{}, entry.err
 	}
 
+	entry.mu.RLock()
+	if !from.Before(entry.fromDate) {
+		s := entry.series
+		entry.mu.RUnlock()
+		return s, nil
+	}
+	entry.mu.RUnlock()
+
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
-	// Если нужная дата левее закэшированного окна - докачиваем недостающий кусок
 	if from.Before(entry.fromDate) {
 		newFrom := from.AddDate(0, -1, 0)
 		fetchTo := entry.fromDate.AddDate(0, 0, -1)

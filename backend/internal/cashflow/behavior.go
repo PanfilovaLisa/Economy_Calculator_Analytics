@@ -2,43 +2,12 @@ package cashflow
 
 import (
 	"math"
-	"strings"
 	"time"
 )
 
 type CurveProvider interface {
 	GetScenarioName() string
 	GetDiscountFactor(targetTenor float64) (float64, error)
-}
-
-// вычисляет подразумеваемую форвардную ставку на период [from, to]
-func forwardRateFromCurve(curve CurveProvider, reportDate, from, to time.Time, conv string) (float64, bool) {
-	if curve == nil {
-		return 0, false
-	}
-	tau := YearFraction(from, to, conv)
-	if tau <= 0 {
-		return 0, false
-	}
-
-	t1 := YearFraction(reportDate, from, conv)
-	t2 := YearFraction(reportDate, to, conv)
-
-	df1 := 1.0
-	if t1 > 0 {
-		var err error
-		df1, err = curve.GetDiscountFactor(t1)
-		if err != nil || df1 <= 0 {
-			return 0, false
-		}
-	}
-
-	df2, err := curve.GetDiscountFactor(t2)
-	if err != nil || df2 <= 0 {
-		return 0, false
-	}
-
-	return (df1/df2 - 1.0) / tau, true
 }
 
 type PrepaymentInput struct {
@@ -73,12 +42,11 @@ func NewDefaultConstantBehaviorModel() *ConstantBehaviorModel {
 
 // Заглушка для MVP
 func (m *ConstantBehaviorModel) CalcCPR(in PrepaymentInput) float64 {
-	code := strings.ToUpper(strings.TrimSpace(in.Deal.BehaviorModelCd))
-	return m.Rates[code]
+	return m.Rates[in.Deal.BehaviorModelCd]
 }
 
 func calcPrepayment(bm BehaviorModel, in PrepaymentInput) float64 {
-	if bm == nil || in.RemainingBalance <= 0 {
+	if bm == nil || in.RemainingBalance <= 0 || in.Deal.BehaviorModelCd == "" {
 		return 0
 	}
 
@@ -92,10 +60,14 @@ func calcPrepayment(bm BehaviorModel, in PrepaymentInput) float64 {
 		return 0
 	}
 
-	// Перевод годовой ставки CPR в ставку за период (SMM)
-	smm := 1 - math.Pow(1-cpr, yearFrac)
-	prep := roundMoney(in.RemainingBalance * smm)
+	var smm float64
+	if cpr >= 1.0 {
+		smm = 1.0
+	} else {
+		smm = -math.Expm1(math.Log1p(-cpr) * yearFrac)
+	}
 
+	prep := roundMoney(in.RemainingBalance * smm)
 	if prep > in.RemainingBalance {
 		return roundMoney(in.RemainingBalance)
 	}

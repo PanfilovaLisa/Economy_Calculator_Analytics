@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-//интерфейс, которому должен соответствовать поток
+// интерфейс, которому должен соответствовать поток
 type Flow interface {
 	GetDealID() int
 	GetPaymentDate() time.Time

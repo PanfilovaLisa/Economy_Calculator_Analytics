@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
-	"sync/atomic" 
-	"time"
 	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"analytics/configs"
 
@@ -51,14 +52,14 @@ func NewCashFlowService(conf *configs.Config) *CashFlowService {
 	}
 }
 
-func runDiscriminator(deal Deal, dctx flowContext) ([]CashFlow, error) {
+func runDiscriminator(deal Deal, dctx flowContext, buf []CashFlow) ([]CashFlow, error) {
 	switch deal.Discriminator {
 	case DiscANN:
-		return generateAnnFlows(deal, dctx)
+		return generateAnnFlows(deal, dctx, buf)
 	case DiscRGM:
-		return generateRGMFlows(deal, dctx)
+		return generateRGMFlows(deal, dctx, buf)
 	case DiscSIMPLE:
-		return generateSimpleFlows(deal, dctx)
+		return generateSimpleFlows(deal, dctx, buf)
 	default:
 		return nil, &DealError{
 			DealID: deal.DealID,
@@ -73,35 +74,54 @@ type Stats struct {
 	DealErrors    []*DealError
 	RowErrors     int
 	FirstRowError string
-
-	TimeParseCSV         time.Duration
-	TimeGenerateCF       time.Duration
-	TimeValuation        time.Duration
-	TimeProcessPortfolio time.Duration
-}
-
-type Result struct {
-	Stats
-	Cashflows []CashFlow
-	TotalPV   float64
 }
 
 func isScenarioDependent(deal Deal) bool {
 	return deal.RateType == RateFloat || deal.SubRateTypeCd == RateFloat
 }
+
+type workerScratch struct {
+	flowsMap  map[string][]CashFlow
+	scenBufs  [][]CashFlow
+	workRepr  []ScheduleItem
+	workSubRp []ScheduleItem
+}
+
+func newWorkerScratch() *workerScratch {
+	return &workerScratch{
+		flowsMap: make(map[string][]CashFlow, 8),
+		scenBufs: make([][]CashFlow, 8),
+	}
+}
+
+func (ws *workerScratch) getBuf(idx int, capHint int) []CashFlow {
+	for len(ws.scenBufs) <= idx {
+		ws.scenBufs = append(ws.scenBufs, nil)
+	}
+	b := ws.scenBufs[idx]
+	if cap(b) < capHint {
+		b = make([]CashFlow, 0, capHint)
+	} else {
+		b = b[:0]
+	}
+	return b
+}
+
+func (ws *workerScratch) saveBuf(idx int, b []CashFlow) {
+	ws.scenBufs[idx] = b[:0]
+}
+
 func (s *CashFlowService) ProcessPortfolio(
 	ctx context.Context,
 	file io.Reader,
 	loadCurves CurveLoader,
 	onFlows FlowHandler,
+	skipRepricingEvents bool,
 ) (Stats, error) {
-	startAll := time.Now()
 	var (
-		loadedCount    atomic.Int64
-		timeGenerateCF atomic.Int64
-		timeValuation  atomic.Int64
-		mu             sync.Mutex
-		stats          Stats
+		loadedCount atomic.Int64
+		mu          sync.Mutex
+		stats       Stats
 
 		batchMu sync.RWMutex
 		batch   CurveBatch
@@ -114,13 +134,6 @@ func (s *CashFlowService) ProcessPortfolio(
 	g, gctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
-		startParse := time.Now()
-		defer func() {
-			mu.Lock()
-			stats.TimeParseCSV = time.Since(startParse)
-			mu.Unlock()
-		}()
-
 		defer close(rawCh)
 		rowErrs, err := StreamDeals(gctx, file, rawCh, 1000)
 		if len(rowErrs) > 0 {
@@ -146,7 +159,6 @@ func (s *CashFlowService) ProcessPortfolio(
 			if !hasFirst {
 				firstReportDate = d.ReportDate
 				hasFirst = true
-
 
 				mu.Lock()
 				stats.ReportDate = firstReportDate
@@ -182,6 +194,7 @@ func (s *CashFlowService) ProcessPortfolio(
 	for i := 0; i < s.Workers; i++ {
 		g.Go(func() error {
 			var localErrors []*DealError
+			scratch := newWorkerScratch()
 
 			defer func() {
 				if len(localErrors) > 0 {
@@ -198,10 +211,7 @@ func (s *CashFlowService) ProcessPortfolio(
 				curBatch := batch
 				batchMu.RUnlock()
 
-				startGen := time.Now()
-				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curBatch.Curves, reqIdxCache)
-				timeGenerateCF.Add(int64(time.Since(startGen)))
-
+				flowsByScenario, err := s.cashflowDealScenarios(gctx, d, curBatch.Curves, reqIdxCache, skipRepricingEvents, scratch)
 				if err != nil {
 					var de *DealError
 					if errors.As(err, &de) {
@@ -212,10 +222,7 @@ func (s *CashFlowService) ProcessPortfolio(
 				}
 
 				if onFlows != nil {
-					startVal := time.Now()
 					err := onFlows(d, curBatch, flowsByScenario)
-					timeValuation.Add(int64(time.Since(startVal)))
-
 					if err != nil {
 						var de *DealError
 						if errors.As(err, &de) {
@@ -232,32 +239,73 @@ func (s *CashFlowService) ProcessPortfolio(
 
 	err := g.Wait()
 	stats.Loaded = int(loadedCount.Load())
-	stats.TimeGenerateCF = time.Duration(timeGenerateCF.Load())
-	stats.TimeValuation = time.Duration(timeValuation.Load())
-	stats.TimeProcessPortfolio = time.Since(startAll)
 	return stats, err
 }
-
 
 func (s *CashFlowService) cashflowDealScenarios(
 	ctx context.Context,
 	d Deal,
 	curves CurveSet,
 	idxProvider IndexProvider,
+	skipRepricingEvents bool,
+	scratch *workerScratch,
 ) (map[string][]CashFlow, error) {
 	baseCtx, err := prepareBaseContext(ctx, d, idxProvider, s.Behavior)
 	if err != nil {
 		return nil, &DealError{DealID: d.DealID, Err: err}
 	}
+	baseCtx.SkipRepricingEvents = skipRepricingEvents
+
+	reuse := skipRepricingEvents && scratch != nil
+
+	workSched := baseCtx.schedules
+	if hasFutureRepricing(baseCtx.schedules.Repricing) {
+		if reuse {
+			if cap(scratch.workRepr) < len(baseCtx.schedules.Repricing) {
+				scratch.workRepr = make([]ScheduleItem, len(baseCtx.schedules.Repricing))
+			} else {
+				scratch.workRepr = scratch.workRepr[:len(baseCtx.schedules.Repricing)]
+			}
+			copy(scratch.workRepr, baseCtx.schedules.Repricing)
+			workSched.Repricing = scratch.workRepr
+		} else {
+			workSched.Repricing = slices.Clone(baseCtx.schedules.Repricing)
+		}
+	}
+	if hasFutureRepricing(baseCtx.schedules.SubRepricing) {
+		if reuse {
+			if cap(scratch.workSubRp) < len(baseCtx.schedules.SubRepricing) {
+				scratch.workSubRp = make([]ScheduleItem, len(baseCtx.schedules.SubRepricing))
+			} else {
+				scratch.workSubRp = scratch.workSubRp[:len(baseCtx.schedules.SubRepricing)]
+			}
+			copy(scratch.workSubRp, baseCtx.schedules.SubRepricing)
+			workSched.SubRepricing = scratch.workSubRp
+		} else {
+			workSched.SubRepricing = slices.Clone(baseCtx.schedules.SubRepricing)
+		}
+	}
+
+	capHint := estimateSchedulesCap(workSched, d.BehaviorModelCd, skipRepricingEvents)
 
 	if len(curves) == 0 {
-		scenCtx, err := applyScenario(baseCtx, d, nil)
+		scenCtx, err := applyScenario(baseCtx, workSched, d, nil)
 		if err != nil {
 			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
-		flows, err := runDiscriminator(d, scenCtx)
+		var buf []CashFlow
+		if reuse {
+			buf = scratch.getBuf(0, capHint)
+		}
+		flows, err := runDiscriminator(d, scenCtx, buf)
 		if err != nil {
 			return nil, err
+		}
+		if reuse {
+			scratch.saveBuf(0, flows)
+			clear(scratch.flowsMap)
+			scratch.flowsMap["Baseline"] = flows
+			return scratch.flowsMap, nil
 		}
 		return map[string][]CashFlow{"Baseline": flows}, nil
 	}
@@ -272,28 +320,54 @@ func (s *CashFlowService) cashflowDealScenarios(
 				break
 			}
 		}
-		scenCtx, err := applyScenario(baseCtx, d, baseCurve)
+		scenCtx, err := applyScenario(baseCtx, workSched, d, baseCurve)
 		if err != nil {
 			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
-		flows, err := runDiscriminator(d, scenCtx)
+		var buf []CashFlow
+		if reuse {
+			buf = scratch.getBuf(0, capHint)
+		}
+		flows, err := runDiscriminator(d, scenCtx, buf)
 		if err != nil {
 			return nil, err
+		}
+		if reuse {
+			scratch.saveBuf(0, flows)
+			clear(scratch.flowsMap)
+			scratch.flowsMap[scenName] = flows
+			return scratch.flowsMap, nil
 		}
 		return map[string][]CashFlow{scenName: flows}, nil
 	}
 
-	flowsByScenario := make(map[string][]CashFlow, len(curves))
+	var flowsByScenario map[string][]CashFlow
+	if reuse {
+		clear(scratch.flowsMap)
+		flowsByScenario = scratch.flowsMap
+	} else {
+		flowsByScenario = make(map[string][]CashFlow, len(curves))
+	}
+
+	idx := 0
 	for scenName, curve := range curves {
-		scenCtx, err := applyScenario(baseCtx, d, curve)
+		scenCtx, err := applyScenario(baseCtx, workSched, d, curve)
 		if err != nil {
 			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
-		flows, err := runDiscriminator(d, scenCtx)
+		var buf []CashFlow
+		if reuse {
+			buf = scratch.getBuf(idx, capHint)
+		}
+		flows, err := runDiscriminator(d, scenCtx, buf)
 		if err != nil {
 			return nil, err
 		}
+		if reuse {
+			scratch.saveBuf(idx, flows)
+		}
 		flowsByScenario[scenName] = flows
+		idx++
 	}
 	return flowsByScenario, nil
 }

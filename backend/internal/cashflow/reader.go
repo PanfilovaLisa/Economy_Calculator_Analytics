@@ -165,25 +165,36 @@ func dealFromRecordBytes(rec [][]byte, col map[string]int) Deal {
 	}
 }
 
+func parseDigits(b []byte) (int, bool) {
+	n := 0
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
+}
+
 func parseTimeBytes(b []byte) time.Time {
 	if len(b) < 10 {
 		return time.Time{}
 	}
 
 	var year, month, day int
-	var err1, err2, err3 error
+	var ok1, ok2, ok3 bool
 
 	if b[4] == '-' || b[4] == '.' || b[4] == '/' {
-		year, err1 = strconv.Atoi(string(b[0:4]))
-		month, err2 = strconv.Atoi(string(b[5:7]))
-		day, err3 = strconv.Atoi(string(b[8:10]))
+		year, ok1 = parseDigits(b[0:4])
+		month, ok2 = parseDigits(b[5:7])
+		day, ok3 = parseDigits(b[8:10])
 	} else {
-		day, err1 = strconv.Atoi(string(b[0:2]))
-		month, err2 = strconv.Atoi(string(b[3:5]))
-		year, err3 = strconv.Atoi(string(b[6:10]))
+		day, ok1 = parseDigits(b[0:2])
+		month, ok2 = parseDigits(b[3:5])
+		year, ok3 = parseDigits(b[6:10])
 	}
 
-	if err1 != nil || err2 != nil || err3 != nil {
+	if !ok1 || !ok2 || !ok3 {
 		return time.Time{}
 	}
 	return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)

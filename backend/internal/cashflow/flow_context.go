@@ -8,24 +8,25 @@ import (
 )
 
 type flowContext struct {
-	StartDate       time.Time
-	Remaining       float64
-	InitialRate     float64
-	DayConvention   string
-	AccruedInterest float64
-	IsDeposit       bool
-	RateAt          func(time.Time) float64
-	schedules       Schedules
-	hasSub          bool
-	SubInitialRate  float64
-	Indices         *indexSeries
-	SubIndices      *indexSeries
-	Behavior        BehaviorModel
-	Curve           CurveProvider
-	ScenarioName    string
-	IndicatorLag    parsedLag
+	StartDate                 time.Time
+	Remaining                 float64
+	InitialRate               float64
+	DayConvention             string
+	AccruedInterest           float64
+	IsDeposit                 bool
+	schedules                 Schedules
+	hasSub                    bool
+	SubInitialRate            float64
+	Indices                   *indexSeries
+	SubIndices                *indexSeries
+	Behavior                  BehaviorModel
+	Curve                     CurveProvider
+	ScenarioName              string
+	IndicatorLag              parsedLag
 	SubRepricingFirstEventFlg bool
-	SubIndicatorLag  parsedLag
+	SubIndicatorLag           parsedLag
+	SkipRepricingEvents       bool
+	ReportDateDays            int
 }
 
 func (ctx flowContext) Signed(x float64) float64 {
@@ -134,6 +135,7 @@ func prepareBaseContext(
 		IndicatorLag:              lag,
 		SubRepricingFirstEventFlg: subRepricingFirstEventFlg,
 		SubIndicatorLag:           subLag,
+		ReportDateDays:            int(deal.ReportDate.Unix() / 86400),
 	}
 
 	accruedInterest := 0.0
@@ -152,7 +154,7 @@ func prepareBaseContext(
 	return ctx, nil
 }
 
-func applyScenario(baseCtx flowContext, deal Deal, curve CurveProvider) (flowContext, error) {
+func applyScenario(baseCtx flowContext, workSched Schedules, deal Deal, curve CurveProvider) (flowContext, error) {
 	ctx := baseCtx
 	ctx.Curve = curve
 	if curve != nil {
@@ -161,7 +163,7 @@ func applyScenario(baseCtx flowContext, deal Deal, curve CurveProvider) (flowCon
 		ctx.ScenarioName = "Baseline"
 	}
 
-	sched, err := buildRepricingSchedules(deal, ctx, baseCtx.schedules)
+	sched, err := applyScenarioRepricing(deal, ctx, baseCtx.schedules, workSched)
 	if err != nil {
 		return flowContext{}, err
 	}

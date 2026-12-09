@@ -183,14 +183,14 @@ func sanitizeFileName(s string) string {
 
 func fmtMoney(x float64) string {
 	if x == 0 {
-        x = 0
-    }
+		x = 0
+	}
 	return strings.Replace(strconv.FormatFloat(x, 'f', 2, 64), ".", ",", 1)
 }
 
 func fmtRate(x float64) string {
 	if x == 0 {
-        x = 0
-    }
+		x = 0
+	}
 	return strings.Replace(strconv.FormatFloat(x, 'f', -1, 64), ".", ",", 1)
 }
