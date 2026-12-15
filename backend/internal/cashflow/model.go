@@ -2,6 +2,7 @@ package cashflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -152,4 +153,35 @@ func (cf CashFlow) GetPaymentAmount() float64 {
 
 func (cf CashFlow) GetDaysToPayment() int {
 	return cf.DaysToPayment
+}
+
+// CashFlowCSVHeader возвращает заголовок CSV для плоской выгрузки CashFlow.
+func CashFlowCSVHeader() string {
+	return "deal_id;payment_type;payment_dttm;start_dttm;principal_amt;interest_amt;sub_interest_amt;remaining_balance;prev_rate;current_rate;sub_prev_rate;sub_current_rate;scenario;currency_cd;discriminator;behavior_model_cd;rate_type;report_dttm;days_to_payment;time_bucket\n"
+}
+
+// ToCSVRow возвращает строку CSV для одного CashFlow (без завершающего \n? — с \n).
+func (cf CashFlow) ToCSVRow() string {
+	return fmt.Sprintf("%d;%s;%s;%s;%.6f;%.6f;%.6f;%.6f;%.9f;%.9f;%.9f;%.9f;%s;%s;%s;%s;%s;%s;%d;%s\n",
+		cf.DealID,
+		cf.PaymentType,
+		cf.PaymentDate.Format("2006-01-02"),
+		cf.StartDate.Format("2006-01-02"),
+		cf.PrincipalAmount,
+		cf.InterestAmount,
+		cf.SubInterestAmount,
+		cf.RemainingBalance,
+		cf.PrevRate,
+		cf.CurrentRate,
+		cf.SubPrevRate,
+		cf.SubCurrentRate,
+		cf.Scenario,
+		cf.Currency,
+		cf.Discriminator,
+		cf.BehaviorModelCd,
+		cf.RateType,
+		cf.ReportDate.Format("2006-01-02"),
+		cf.DaysToPayment,
+		cf.TimeBucket,
+	)
 }

@@ -208,6 +208,21 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 		includeBuckets := strings.EqualFold(r.FormValue("include_buckets"), "true")
 		summaryOnly := strings.EqualFold(r.FormValue("summary_only"), "true")
 
+		format := strings.ToLower(strings.TrimSpace(r.FormValue("format")))
+		if format == "" {
+			format = "json"
+		}
+		if format != "json" && format != "csv" {
+			response.Json(w, map[string]string{"error": "unsupported format: expected json or csv"}, http.StatusBadRequest)
+			return
+		}
+
+		if format == "csv" {
+			// CSV-выгрузка всегда требует cashflow и несовместима с summary_only.
+			includeCashflow = true
+			summaryOnly = false
+		}
+
 		if summaryOnly && includeCashflow {
 			response.Json(w, map[string]string{"error": "include_cashflow cannot be used with summary_only=true"}, http.StatusBadRequest)
 			return
@@ -219,6 +234,7 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			"include_cashflow", includeCashflow,
 			"include_buckets", includeBuckets,
 			"summary_only", summaryOnly,
+			"format", format,
 		)
 
 		var (
@@ -347,8 +363,25 @@ func (h *CashFlowHandler) Calculate() http.HandlerFunc {
 			"loaded", totalLoaded,
 			"errors", totalErrs,
 			"summary_only", summaryOnly,
+			"format", format,
 			"total_time", time.Since(handlerStart).Round(time.Millisecond).String(),
 		)
+
+		if format == "csv" {
+			sort.Slice(results, func(i, j int) bool { return results[i].DealID < results[j].DealID })
+			var sb strings.Builder
+			sb.WriteString(cashflow.CashFlowCSVHeader())
+			for _, res := range results {
+				for _, cf := range res.Cashflow {
+					sb.WriteString(cf.ToCSVRow())
+				}
+			}
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="cashflow.csv"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(sb.String()))
+			return
+		}
 
 		if summaryOnly {
 			for k, v := range totalNPV {
