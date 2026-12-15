@@ -11,6 +11,10 @@ import (
 func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, error) {
 	sched := ctx.schedules
 
+	if sched.PrincipalPeriod == "ENDDATE" {
+		return generateAnnEndDate(deal, ctx, buf)
+	}
+
 	n := len(sched.Principal) - 1
 
 	// PMT от текущего остатка, числа платежей и ставки
@@ -274,4 +278,38 @@ func calcAnnuityPMT(principal, annualRate float64, n int, period string) (float6
 		return 0, fmt.Errorf("calcAnnuityPMT: non-finite PMT %v (principal=%v, r=%v, n=%d)", pmt, principal, r, n)
 	}
 	return pmt, nil
+}
+
+// ANN без графика тела (PrincipalPeriod == "ENDDATE"):
+// тело одним close_payment в maturity, проценты одной суммой в maturity.
+// Для deal_id 5 эталон: проценты с deal_dttm (03.11.2020) по 13.01.2023 = 175561.64,
+// close_payment 500000 в 13.01.2023.
+func generateAnnEndDate(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, error) {
+	capNeed := estimateSchedulesCap(ctx.schedules, deal.BehaviorModelCd, ctx.SkipRepricingEvents)
+	var cfs []CashFlow
+	if cap(buf) >= capNeed {
+		cfs = buf[:0]
+	} else {
+		cfs = make([]CashFlow, 0, capNeed)
+	}
+
+	remaining := ctx.Remaining
+	currentRate := ctx.InitialRate
+
+	fromInterest := deal.DealDate
+	accruedInterest := 0.0
+	if ctx.AccruedInterest != 0 {
+		accruedInterest = ctx.AccruedInterest
+		fromInterest = deal.ReportDate
+	}
+
+	yearFrac := YearFraction(fromInterest, deal.MaturityDate, ctx.DayConvention)
+	accruedInterest += remaining * currentRate * yearFrac
+	cfs = append(cfs, emitInterest(deal, ctx, fromInterest, deal.MaturityDate, roundMoney(accruedInterest), remaining, currentRate, 0))
+
+	principal := remaining
+	remaining = 0
+	cfs = append(cfs, emitClose(deal, ctx, deal.MaturityDate, deal.MaturityDate, principal, remaining, currentRate, 0))
+
+	return cfs, nil
 }

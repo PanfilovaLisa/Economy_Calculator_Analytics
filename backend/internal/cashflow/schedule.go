@@ -16,26 +16,32 @@ func buildSchedule(startPayRule, maturity, start time.Time, period string, ancho
 
 	dates := make([]ScheduleItem, 0, p.estimateCap(start, maturity))
 
+	// Прокручиваем cur до последней даты платежа <= start,
+	// чтобы dates[0] была именно предыдущей датой перед start (а не startPayRule).
 	cur := startPayRule
 	for {
 		next := nextDate(cur, p, anchorDay)
-		if next == cur {
-			dates = append(dates, ScheduleItem{Date: cur, Value: -1})
+		if next == cur || next.After(start) {
 			break
 		}
+		cur = next
+	}
 
-		if next.After(maturity) {
-			if len(dates) == 0 {
-				dates = append(dates, ScheduleItem{Date: cur, Value: -1})
-			}
+	dates = append(dates, ScheduleItem{Date: cur, Value: -1})
+
+	for {
+		next := nextDate(cur, p, anchorDay)
+		if next == cur {
 			break
 		}
-		if !next.Before(start) {
-			if len(dates) == 0 {
-				dates = append(dates, ScheduleItem{Date: cur, Value: -1})
-			}
-			dates = append(dates, ScheduleItem{Date: next, Value: 0})
+		if next.After(maturity) {
+			break
 		}
+		if next.Before(start) {
+			cur = next
+			continue
+		}
+		dates = append(dates, ScheduleItem{Date: next, Value: 0})
 		cur = next
 	}
 
