@@ -72,10 +72,6 @@ func civilFromDays(days int) (year int, month time.Month, day int) {
 }
 
 func daysBetween(a, b time.Time) int {
-	if a.Location() == time.UTC && b.Location() == time.UTC {
-		const secPerDay = 86400
-		return int(b.Unix()/secPerDay - a.Unix()/secPerDay)
-	}
 	ya, ma, da := a.Date()
 	yb, mb, db := b.Date()
 	return civilDays(yb, mb, db) - civilDays(ya, ma, da)
@@ -85,50 +81,35 @@ func daysBetween(a, b time.Time) int {
 func isLeapYear(y int) bool {
 	return y%4 == 0 && (y%100 != 0 || y%400 == 0)
 }
-
-// доля года по ACT/ACT ISDA
-func actActISDA(start, end time.Time) float64 {
-	var d1, d2 int
-	if start.Location() == time.UTC && end.Location() == time.UTC {
-		const secPerDay = 86400
-		d1 = int(start.Unix() / secPerDay)
-		d2 = int(end.Unix() / secPerDay)
-	} else {
-		ya, ma, da := start.Date()
-		yb, mb, db := end.Date()
-		d1 = civilDays(ya, ma, da)
-		d2 = civilDays(yb, mb, db)
+func daysInYear(y int) float64 {
+	if isLeapYear(y) {
+		return 366.0
 	}
+	return 365.0
+}
+
+// actActISDA вычисляет долю года по конвенции Actual/Actual (ISDA)
+func actActISDA(start, end time.Time) float64 {
+	ys, ms, ds := start.Date()
+	ye, me, de := end.Date()
+
+	d1 := civilDays(ys, ms, ds)
+	d2 := civilDays(ye, me, de)
 	if d2 <= d1 {
 		return 0
 	}
 
-	ys, ms, ds := civilFromDays(d1)
-	ye, me, de := civilFromDays(d2)
-
 	if ys == ye {
-		div := 365.0
-		if isLeapYear(ys) {
-			div = 366.0
-		}
-		return float64(d2-d1) / div
+		return float64(d2-d1) / daysInYear(ys)
 	}
 
-	// Первый год: от start до 31.12 включительно
-	div1 := 365.0
-	if isLeapYear(ys) {
-		div1 = 366.0
-	}
-	sum := float64(civilDays(ys, 12, 31)-civilDays(ys, ms, ds)+1) / div1
+	firstYearDays := civilDays(ys, time.December, 31) - d1
+	sum := float64(firstYearDays) / daysInYear(ys)
 
 	sum += float64(ye - ys - 1)
 
-	// Последний год: от 01.01 до end (невключительно)
-	div2 := 365.0
-	if isLeapYear(ye) {
-		div2 = 366.0
-	}
-	sum += float64(civilDays(ye, me, de)-civilDays(ye, 1, 1)) / div2
+	lastYearDays := d2 - civilDays(ye-1, time.December, 31)
+	sum += float64(lastYearDays) / daysInYear(ye)
 
 	return sum
 }
