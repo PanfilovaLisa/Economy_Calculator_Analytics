@@ -15,11 +15,16 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 
 	// PMT от текущего остатка, числа платежей и ставки
 	remaining := ctx.Remaining
-	pmt, err := calcAnnuityPMT(remaining, ctx.InitialRate, n, sched.PrincipalPeriod)
-	if err != nil {
-		return nil, fmt.Errorf("generateAnnFlows: %w", err)
+
+	var pmt float64
+	var err error
+	if sched.PrincipalPeriod != "ENDDATE" {
+		pmt, err = calcAnnuityPMT(remaining, ctx.InitialRate, n, sched.PrincipalPeriod)
+		if err != nil {
+			return nil, fmt.Errorf("generateAnnFlows: %w", err)
+		}
+		pmt = roundMoney(pmt)
 	}
-	pmt = roundMoney(pmt)
 
 	hasAccruedInterest := false
 
@@ -74,7 +79,7 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 			// Оставшиеся платежи - все даты тела после текущей даты события
 			currentRate = roundRate(ev.Value)
 			remainingPayments := n - (it.i - 1)
-			if remainingPayments > 0 {
+			if remainingPayments > 0  && sched.PrincipalPeriod != "ENDDATE" {
 				pmt, err = calcAnnuityPMT(remaining, currentRate, remainingPayments, sched.PrincipalPeriod)
 				if err != nil {
 					return nil, fmt.Errorf("generateAnnFlows: %w", err)
@@ -197,6 +202,11 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 
 			cfs = append(cfs, emitPrincipal(deal, ctx, sched.Principal[it.i-2].Date, ev.Date, principal, remaining, currentRate, subCurrentRate))
 
+			if remaining == 0 {
+				cfs = append(cfs, emitClose(deal, ctx, ev.Date, ev.Date, 0, 0, currentRate, subCurrentRate))
+				return cfs, nil
+			}
+
 			if prep := calcPrepayment(ctx.Behavior, PrepaymentInput{
 				Deal:             deal,
 				CurrentRate:      currentRate,
@@ -231,47 +241,48 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 			accruedInterestOnPrincipal = 0
 		}
 	}
-	return cfs, nil
+	return nil, fmt.Errorf("generateAnnFlows: principal schedule not closed")
 }
 
 // фиксированный платёж аннуитета
 // period нужен, чтобы ставка за период считалась корректно:
 // для "1M" r = annualRate/12, для "3M" r = annualRate/4, для "1Y" r = annualRate
 func calcAnnuityPMT(principal, annualRate float64, n int, period string) (float64, error) {
-	if principal <= 0 {
-		return 0, fmt.Errorf("calcAnnuityPMT: principal must be > 0, got %v", principal)
-	}
-	if annualRate < 0 {
-		return 0, fmt.Errorf("calcAnnuityPMT: negative annual rate %v", annualRate)
-	}
-	if n <= 0 {
-		return 0, fmt.Errorf("calcAnnuityPMT: n must be > 0, got %d", n)
-	}
+    if principal <= 0 {
+        return 0, fmt.Errorf("calcAnnuityPMT: principal must be > 0, got %v", principal)
+    }
+    if annualRate < 0 {
+        return 0, fmt.Errorf("calcAnnuityPMT: negative annual rate %v", annualRate)
+    }
+    if n <= 0 {
+        return 0, fmt.Errorf("calcAnnuityPMT: n must be > 0, got %d", n)
+    }
 
-	p, err := parsePeriod(period)
-	if err != nil {
-		return 0, fmt.Errorf("calcAnnuityPMT: %w", err)
-	}
-	ppy := p.periodsPerYear()
+    p, err := parsePeriod(period)
+    if err != nil {
+        return 0, fmt.Errorf("calcAnnuityPMT: %w", err)
+    }
+    if p.Unit == 'E' {
+        return 0, fmt.Errorf("calcAnnuityPMT: period ENDDATE is not supported: PMT is not used for single close payment")
+    }
 
-	if annualRate == 0 {
-		return principal / float64(n), nil
-	}
+    ppy := p.periodsPerYear()
+    if annualRate == 0 {
+        return principal / float64(n), nil
+    }
+    if ppy <= 0 {
+        return 0, fmt.Errorf("calcAnnuityPMT: unsupported period %q", period)
+    }
 
-	if ppy <= 0 {
-		return 0, fmt.Errorf("calcAnnuityPMT: unsupported period %q", period)
-	}
+    r := annualRate / ppy
+    denom := 1 - math.Pow(1+r, float64(-n))
+    if denom == 0 {
+        return 0, fmt.Errorf("calcAnnuityPMT: zero denominator (r=%v, n=%d)", r, n)
+    }
 
-	r := annualRate / ppy
-
-	denom := 1 - math.Pow(1+r, float64(-n))
-	if denom == 0 {
-		return 0, fmt.Errorf("calcAnnuityPMT: zero denominator (r=%v, n=%d)", r, n)
-	}
-
-	pmt := principal * r / denom
-	if math.IsInf(pmt, 0) || math.IsNaN(pmt) {
-		return 0, fmt.Errorf("calcAnnuityPMT: non-finite PMT %v (principal=%v, r=%v, n=%d)", pmt, principal, r, n)
-	}
-	return pmt, nil
+    pmt := principal * r / denom
+    if math.IsInf(pmt, 0) || math.IsNaN(pmt) {
+        return 0, fmt.Errorf("calcAnnuityPMT: non-finite PMT %v (principal=%v, r=%v, n=%d)", pmt, principal, r, n)
+    }
+    return pmt, nil
 }

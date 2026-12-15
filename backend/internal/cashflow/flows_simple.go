@@ -2,6 +2,7 @@ package cashflow
 
 import (
 	"time"
+	"fmt"
 )
 
 // simple: ручной график (principal_payment) или всё в maturity
@@ -156,5 +157,5 @@ func generateSimpleFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow
 			fromPrincipal = ev.Date
 		}
 	}
-	return cfs, nil
+	return nil, fmt.Errorf("generateAnnFlows: principal schedule not closed")
 }

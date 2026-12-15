@@ -299,7 +299,11 @@ func (s *CashFlowService) cashflowDealScenarios(
 		}
 		flows, err := runDiscriminator(d, scenCtx, buf)
 		if err != nil {
-			return nil, err
+			var de *DealError
+			if errors.As(err, &de) {
+				return nil, de
+			}
+			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
 		if reuse {
 			scratch.saveBuf(0, flows)
@@ -330,7 +334,11 @@ func (s *CashFlowService) cashflowDealScenarios(
 		}
 		flows, err := runDiscriminator(d, scenCtx, buf)
 		if err != nil {
-			return nil, err
+			var de *DealError
+			if errors.As(err, &de) {
+				return nil, de
+			}
+			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
 		if reuse {
 			scratch.saveBuf(0, flows)
@@ -361,7 +369,11 @@ func (s *CashFlowService) cashflowDealScenarios(
 		}
 		flows, err := runDiscriminator(d, scenCtx, buf)
 		if err != nil {
-			return nil, err
+			var de *DealError
+			if errors.As(err, &de) {
+				return nil, de
+			}
+			return nil, &DealError{DealID: d.DealID, Err: err}
 		}
 		if reuse {
 			scratch.saveBuf(idx, flows)

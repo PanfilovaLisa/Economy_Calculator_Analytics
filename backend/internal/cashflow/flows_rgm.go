@@ -2,6 +2,7 @@ package cashflow
 
 import (
 	"time"
+	"fmt"
 )
 
 // rgm: фиксированный платеж тела,
@@ -157,6 +158,11 @@ func generateRGMFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 			prevPrincipalDate := sched.Principal[it.i-2].Date
 			cfs = append(cfs, emitPrincipal(deal, ctx, prevPrincipalDate, ev.Date, principal, roundMoney(remaining), currentRate, subCurrentRate))
 
+			if remaining == 0 {
+				cfs = append(cfs, emitClose(deal, ctx, ev.Date, ev.Date, 0, 0, currentRate, subCurrentRate))
+				return cfs, nil
+			}
+
 			if prep := calcPrepayment(ctx.Behavior, PrepaymentInput{
 				Deal:             deal,
 				CurrentRate:      currentRate,
@@ -186,5 +192,5 @@ func generateRGMFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 			fromPrincipal = ev.Date
 		}
 	}
-	return cfs, nil
+	return nil, fmt.Errorf("generateAnnFlows: principal schedule not closed")
 }
