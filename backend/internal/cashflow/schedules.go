@@ -54,13 +54,13 @@ func buildBaseSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 
 	if len(principal) == 0 {
 		if deal.Discriminator == DiscSIMPLE {
-			principal = []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, IsClose: true}}
+			principal = []ScheduleItem{{Date: deal.DealDate, Value: -1}, {Date: deal.MaturityDate, IsClose: true}}
 			pPeriod = "ENDDATE"
 		} else if len(interest) != 0 {
 			principal = interest
 			pPeriod = iPeriod
 		} else {
-			principal = []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, IsClose: true}}
+			principal = []ScheduleItem{{Date: deal.DealDate, Value: -1}, {Date: deal.MaturityDate, IsClose: true}}
 			pPeriod = "ENDDATE"
 		}
 	}
@@ -69,7 +69,7 @@ func buildBaseSchedules(deal Deal, ctx flowContext) (Schedules, bool, error) {
 			interest = principal
 			iPeriod = pPeriod
 		} else {
-			interest = []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate}}
+			interest = []ScheduleItem{{Date: deal.DealDate, Value: -1}, {Date: deal.MaturityDate}}
 			iPeriod = "ENDDATE"
 		}
 	}
@@ -307,14 +307,14 @@ func buildPrincipal(deal Deal, ctx flowContext) ([]ScheduleItem, string, error) 
 			dates[len(dates)-1].IsClose = true
 			return dates, "", nil
 		}
-		return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0, IsClose: true}}, "ENDDATE", nil
+		return []ScheduleItem{{Date: deal.DealDate, Value: -1}, {Date: deal.MaturityDate, Value: 0, IsClose: true}}, "ENDDATE", nil
 	}
 
 	anchorDay, hasAnchor := getAnchor(deal.RegularPayDayNum, deal.RegularPayStart)
 	//RegularPayStart если этого нет, то просто считаю, что правило не задано
 	if deal.RegularPayPeriod != "" && hasAnchor && deal.RegularPayStart != nil {
 		if deal.RegularPayPeriod == "ENDDATE" {
-			return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0, IsClose: true}}, "ENDDATE", nil
+			return []ScheduleItem{{Date: *deal.RegularPayStart, Value: -1}, {Date: deal.MaturityDate, Value: 0, IsClose: true}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.RegularPayStart, deal.MaturityDate, ctx.StartDate, deal.RegularPayPeriod, anchorDay)
 		if err != nil {
@@ -354,7 +354,7 @@ func buildInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error) {
 	//InterestPayStart если этого нет, то просто считаю, что правило не задано
 	if deal.InterestPayPeriod != "" && hasAnchor && deal.InterestPayStart != nil {
 		if deal.InterestPayPeriod == "ENDDATE" {
-			return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0}}, "ENDDATE", nil
+			return []ScheduleItem{{Date: *deal.InterestPayStart, Value: -1}, {Date: deal.MaturityDate, Value: 0}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.InterestPayStart, deal.MaturityDate, ctx.StartDate, deal.InterestPayPeriod, anchorDay)
 		if err != nil {
@@ -542,7 +542,7 @@ func buildSubInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error
 	//SubPaymentRuleStartDttm если этого нет, то просто считаю, что правило не задано
 	if deal.SubPaymentRulePeriodCd != "" && hasAnchor && deal.SubPaymentRuleStartDttm != nil {
 		if deal.SubPaymentRulePeriodCd == "ENDDATE" {
-			return []ScheduleItem{{Date: ctx.StartDate, Value: -1}, {Date: deal.MaturityDate, Value: 0}}, "ENDDATE", nil
+			return []ScheduleItem{{Date: *deal.SubPaymentRuleStartDttm, Value: -1}, {Date: deal.MaturityDate, Value: 0}}, "ENDDATE", nil
 		}
 		dates, err := buildSchedule(*deal.SubPaymentRuleStartDttm, deal.MaturityDate, ctx.StartDate, deal.SubPaymentRulePeriodCd, anchorDay)
 		if err != nil {
@@ -553,7 +553,12 @@ func buildSubInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error
 		}
 		return dates, deal.SubPaymentRulePeriodCd, nil
 	}
-	return nil, "", nil // ничего не задано
+
+	if deal.SubRateTypeCd != "" {
+		return []ScheduleItem{{Date: deal.DealDate, Value: -1}, {Date: deal.MaturityDate, Value: 0}}, "ENDDATE", nil
+	}
+
+	return nil, "", nil
 }
 
 func buildBaseSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]ScheduleItem, string, error) {

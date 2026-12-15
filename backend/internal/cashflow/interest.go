@@ -6,7 +6,7 @@ import (
 )
 
 func roundMoney(x float64) float64 {
-	return math.Round(x*100) / 100
+	return math.Round(x*1000000) / 1000000
 }
 
 func roundRate(x float64) float64 {
