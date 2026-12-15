@@ -146,7 +146,7 @@ func generateSimpleFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow
 			if principal >= remaining {
 				principal = remaining
 				remaining = 0
-				cfs = append(cfs, emitClose(deal, ctx, sched.Principal[it.i-2].Date, ev.Date, 0, remaining, currentRate, subCurrentRate))
+				cfs = append(cfs, emitClose(deal, ctx, sched.Principal[it.i-2].Date, ev.Date, principal, remaining, currentRate, subCurrentRate))
 				return cfs, nil
 			}
 
