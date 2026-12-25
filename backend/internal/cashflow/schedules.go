@@ -492,15 +492,9 @@ func buildBaseFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sch
 	repDayNum := deal.RepricingRuleDayNum
 
 	if repPeriod == "" || repStart == nil {
-		if deal.InterestPayPeriod != "" && deal.InterestPayStart != nil {
-			repStart = deal.InterestPayStart
-			repPeriod = deal.InterestPayPeriod
-			repDayNum = deal.InterestPayDayNum
-		} else if deal.RegularPayPeriod != "" && deal.RegularPayStart != nil {
-			repStart = deal.RegularPayStart
-			repPeriod = deal.RegularPayPeriod
-			repDayNum = deal.RegularPayDayNum
-		}
+		repStart = &deal.DealDate
+		repPeriod = "1M"
+		repDayNum = nil
 	}
 
 	anchorDay, hasAnchor := getAnchor(repDayNum, repStart)
@@ -517,6 +511,12 @@ func buildBaseFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sch
 		if dates[0].Date.After(deal.ReportDate) {
 			dates[0].Value = 0
 			dates = append([]ScheduleItem{{Date: deal.ReportDate, Value: -1}}, dates...)
+		}
+
+		if deal.RepricingRuleFirstEventFlg != nil && *deal.RepricingRuleFirstEventFlg == 0 {
+			if len(dates) > 1 && dates[0].Value == -1 {
+				dates = append([]ScheduleItem{{Date: dates[1].Date, Value: -1}}, dates[2:]...)
+			}
 		}
 
 		for i := range dates {

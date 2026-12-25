@@ -176,7 +176,9 @@ func applyScenario(baseCtx flowContext, workSched Schedules, deal Deal, curve Cu
 	ctx.schedules = sched
 
 	var initialRate float64
-	hasCurrentPeriodRate := deal.CurrentPeriodInterestRate != nil || deal.CurrentPeriodBaseIndicatorRate != nil
+	hasCurrentPeriodRate := (deal.CurrentPeriodInterestRate != nil && deal.CurrentPeriodBaseIndicatorRate != nil) ||
+		(deal.CurrentPeriodInterestRate != nil && *deal.CurrentPeriodInterestRate != 0) ||
+		(deal.CurrentPeriodBaseIndicatorRate != nil && *deal.CurrentPeriodBaseIndicatorRate != 0)
 
 	if hasCurrentPeriodRate {
 		var curMargin, curBase float64
@@ -195,6 +197,10 @@ func applyScenario(baseCtx flowContext, workSched Schedules, deal Deal, curve Cu
 		case RateFloat:
 			if len(sched.Repricing) > 0 && sched.Repricing[0].Value != -1 && !sched.Repricing[0].Date.After(ctx.StartDate) {
 				initialRate = sched.Repricing[0].Value
+			} else if deal.BaseIndicatorRate == nil && ctx.Indices != nil {
+				if v, ok := ctx.Indices.rateAt(deal.ReportDate); ok {
+					initialRate = clampRate(deal.InterestRate+v, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+				}
 			}
 		case RateFixed:
 			if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1 && !sched.FixedSteps[0].Date.After(ctx.StartDate) {
