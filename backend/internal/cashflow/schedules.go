@@ -274,7 +274,7 @@ func filterManual(manual []ScheduleItem, maturity, start time.Time, isRepricing 
 			}
 			break
 		}
-		if item.Date.Before(start) {
+		if !item.Date.After(start) {
 			prev = item
 			continue
 		}

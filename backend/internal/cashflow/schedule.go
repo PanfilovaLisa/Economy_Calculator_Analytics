@@ -30,7 +30,7 @@ func buildSchedule(startPayRule, maturity, start time.Time, period string, ancho
 			}
 			break
 		}
-		if !next.Before(start) {
+		if next.After(start) {
 			if len(dates) == 0 {
 				dates = append(dates, ScheduleItem{Date: cur, Value: -1})
 			}
