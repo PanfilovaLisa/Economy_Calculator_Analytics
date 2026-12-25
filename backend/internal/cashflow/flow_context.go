@@ -175,16 +175,31 @@ func applyScenario(baseCtx flowContext, workSched Schedules, deal Deal, curve Cu
 	}
 	ctx.schedules = sched
 
-	initialRate := fullRate(deal.InterestRate, deal.BaseIndicatorRate, deal.RateType)
-	initialRate = clampRate(initialRate, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
-	switch deal.RateType {
-	case RateFloat:
-		if len(sched.Repricing) > 0 && sched.Repricing[0].Value != -1 {
-			initialRate = sched.Repricing[0].Value
+	var initialRate float64
+	hasCurrentPeriodRate := deal.CurrentPeriodInterestRate != nil || deal.CurrentPeriodBaseIndicatorRate != nil
+
+	if hasCurrentPeriodRate {
+		var curMargin, curBase float64
+		if deal.CurrentPeriodInterestRate != nil {
+			curMargin = *deal.CurrentPeriodInterestRate
 		}
-	case RateFixed:
-		if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1 {
-			initialRate = sched.FixedSteps[0].Value
+		if deal.CurrentPeriodBaseIndicatorRate != nil {
+			curBase = *deal.CurrentPeriodBaseIndicatorRate
+		}
+		initialRate = curMargin + curBase
+		initialRate = clampRate(initialRate, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+	} else {
+		initialRate = fullRate(deal.InterestRate, deal.BaseIndicatorRate, deal.RateType)
+		initialRate = clampRate(initialRate, deal.CapLimitInterestRate, deal.FloorLimitInterestRate)
+		switch deal.RateType {
+		case RateFloat:
+			if len(sched.Repricing) > 0 && sched.Repricing[0].Value != -1 && !sched.Repricing[0].Date.After(ctx.StartDate) {
+				initialRate = sched.Repricing[0].Value
+			}
+		case RateFixed:
+			if len(sched.FixedSteps) > 0 && sched.FixedSteps[0].Value != -1 && !sched.FixedSteps[0].Date.After(ctx.StartDate) {
+				initialRate = sched.FixedSteps[0].Value
+			}
 		}
 	}
 
@@ -194,7 +209,7 @@ func applyScenario(baseCtx flowContext, workSched Schedules, deal Deal, curve Cu
 			subInitialRate = clampRate(*deal.SubInterestRate, deal.SubCapLimitInterestRate, deal.SubFloorLimitInterestRate)
 		}
 		if deal.SubRateTypeCd == RateFloat {
-			if len(sched.SubRepricing) > 0 && sched.SubRepricing[0].Value != -1 {
+			if len(sched.SubRepricing) > 0 && sched.SubRepricing[0].Value != -1 && !sched.SubRepricing[0].Date.After(ctx.StartDate) {
 				subInitialRate = sched.SubRepricing[0].Value
 			}
 		}

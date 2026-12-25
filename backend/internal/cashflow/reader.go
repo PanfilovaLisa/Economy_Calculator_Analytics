@@ -122,6 +122,11 @@ func dealFromRecordBytes(rec [][]byte, col map[string]int) Deal {
 		DayConvention:     string(get("day_convention_cd")),
 		AccruedInterest:   parseFloatPtrBytes(get("accrued_interest")),
 
+		CurrentPeriodInterestRate:      parseFloatPtrBytes(get("current_period_interest_rate")),
+		CurrentPeriodBaseIndicatorRate: parseFloatPtrBytes(get("current_period_base_indicator_rate")),
+		RepricingRuleFirstEventFlg:     parseIntPtrBytes(get("repricing_rule_first_event_flg")),
+
+
 		InterestPayStart:  parseTimePtrBytes(get("interest_payment_rule_start_dttm")),
 		InterestPayPeriod: string(get("interest_payment_rule_period_cd")),
 		InterestPayDayNum: parseIntPtrBytes(get("interest_payment_rule_day_num")),

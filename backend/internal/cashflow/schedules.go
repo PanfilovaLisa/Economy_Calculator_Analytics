@@ -384,7 +384,7 @@ func buildInterest(deal Deal, ctx flowContext) ([]ScheduleItem, string, error) {
 			return nil, "", fmt.Errorf("interest_payment: %w", err)
 		}
 		if !dates[len(dates)-1].Date.Equal(deal.MaturityDate) {
-			dates[len(dates)-1].Date = deal.MaturityDate
+			dates = append(dates, ScheduleItem{Date: deal.MaturityDate, Value: 0})
 		}
 		return dates, deal.InterestPayPeriod, nil
 	}
@@ -514,8 +514,9 @@ func buildBaseFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]Sch
 			dates = dates[:len(dates)-1]
 		}
 
-		if !dates[0].Date.Before(start) {
+		if dates[0].Date.After(deal.ReportDate) {
 			dates[0].Value = 0
+			dates = append([]ScheduleItem{{Date: deal.ReportDate, Value: -1}}, dates...)
 		}
 
 		for i := range dates {
@@ -616,7 +617,12 @@ func buildBaseSubFloatRepricing(deal Deal, ctx flowContext, start time.Time) ([]
 			return nil, "", fmt.Errorf("sub_float_repricing: %w", err)
 		}
 
-		if ctx.SubRepricingFirstEventFlg {
+		if dates[0].Date.After(start) {
+			if ctx.SubRepricingFirstEventFlg {
+				dates[0].Value = 0
+			}
+			dates = append([]ScheduleItem{{Date: start, Value: -1}}, dates...)
+		} else if ctx.SubRepricingFirstEventFlg && !dates[0].Date.Before(start) {
 			dates[0].Value = 0
 		}
 

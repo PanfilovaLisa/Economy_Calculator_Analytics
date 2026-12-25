@@ -87,7 +87,7 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 				pmt = roundMoney(pmt)
 			}
 
-			if !ctx.SkipRepricingEvents && !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromRepricing.IsZero() && ev.Date.After(ctx.StartDate) {
 				cfs = append(cfs, emitRepricing(deal, ctx, fromRepricing, ev.Date, remaining, prevRate, currentRate, subCurrentRate))
 			}
 
@@ -96,6 +96,9 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 		case EvInterest:
 			if fromInterest.IsZero() && it.j == 1 {
 				fromInterest = ev.Date
+				if deal.AccruedInterest != nil && *deal.AccruedInterest == 0 && fromInterest.Before(ctx.StartDate) {
+					fromInterest = ctx.StartDate
+				}
 				accruedInterestForInterest = 0
 				if ctx.AccruedInterest != 0 {
 					accruedInterestForInterest = ctx.AccruedInterest
@@ -155,6 +158,9 @@ func generateAnnFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow, e
 		case EvPrincipal:
 			if fromPrincipal.IsZero() && it.i == 1 {
 				fromPrincipal = ev.Date
+				if deal.AccruedInterest != nil && *deal.AccruedInterest == 0 && fromPrincipal.Before(ctx.StartDate) {
+					fromPrincipal = ctx.StartDate
+				}
 				accruedInterestOnPrincipal = 0
 				if ctx.AccruedInterest != 0 {
 					accruedInterestOnPrincipal = ctx.AccruedInterest

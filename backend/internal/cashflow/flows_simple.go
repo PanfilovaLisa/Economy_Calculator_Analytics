@@ -51,7 +51,7 @@ func generateSimpleFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow
 			prevRate = currentRate
 			currentRate = roundRate(ev.Value)
 
-			if !ctx.SkipRepricingEvents && !fromRepricing.IsZero() && !ev.Date.Before(ctx.StartDate) {
+			if !ctx.SkipRepricingEvents && !fromRepricing.IsZero() && ev.Date.After(ctx.StartDate) {
 				cfs = append(cfs, emitRepricing(deal, ctx, fromRepricing, ev.Date, remaining, prevRate, currentRate, subCurrentRate))
 			}
 
@@ -60,6 +60,9 @@ func generateSimpleFlows(deal Deal, ctx flowContext, buf []CashFlow) ([]CashFlow
 		case EvInterest:
 			if fromInterest.IsZero() && it.j == 1 {
 				fromInterest = ev.Date
+				if deal.AccruedInterest != nil && *deal.AccruedInterest == 0 && fromInterest.Before(ctx.StartDate) {
+					fromInterest = ctx.StartDate
+				}
 				accruedInterestForInterest = 0
 				if ctx.AccruedInterest != 0 {
 					accruedInterestForInterest = ctx.AccruedInterest

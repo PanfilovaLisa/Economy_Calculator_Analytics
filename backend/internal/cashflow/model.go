@@ -50,6 +50,10 @@ type Deal struct {
 	DayConvention     string   `json:"day_convention_cd"`   // ACT/365 или ACT/ACT ISDA
 	AccruedInterest   *float64 `json:"accrued_interest"`    // накопленный процент на report_dttm
 
+	CurrentPeriodInterestRate      *float64 `json:"current_period_interest_rate"`
+	CurrentPeriodBaseIndicatorRate *float64 `json:"current_period_base_indicator_rate"`
+	RepricingRuleFirstEventFlg     *int     `json:"repricing_rule_first_event_flg"`
+
 	InterestPayStart  *time.Time `json:"interest_payment_rule_start_dttm"` // начало правила выплаты процентов
 	InterestPayPeriod string     `json:"interest_payment_rule_period_cd"`  // периодичность выплаты процентов (1M/3M/...)
 	InterestPayDayNum *int       `json:"interest_payment_rule_day_num"`    // день выплаты в месяце (anchor day)
